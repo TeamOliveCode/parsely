@@ -413,4 +413,125 @@ describe('ReaderUI', () => {
       // Controller should be set
     });
   });
+
+  describe('content width', () => {
+    const shadow = () => (readerUI as unknown as { shadowRoot: ShadowRoot }).shadowRoot;
+    const root = () => document.getElementById('reader-extension-root')!;
+    const originalWidth = window.innerWidth;
+    const setWindowWidth = (width: number) =>
+      Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
+
+    beforeEach(() => setWindowWidth(1600));
+    afterEach(() => setWindowWidth(originalWidth));
+
+    it('never makes the column wider than the window allows', () => {
+      setWindowWidth(1280);
+      readerUI.setContentWidth(1120);
+      // 1280 - 420 reserved for the side controls
+      expect(shadow().getElementById('width-value')!.textContent).toBe('860');
+      const increase = shadow().getElementById('width-increase') as HTMLButtonElement;
+      expect(increase.disabled).toBe(true);
+
+      readerUI.mount();
+      const onChange = vi.fn();
+      readerUI.onContentWidthChange(onChange);
+      root().dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }));
+      // Steps down from the width actually shown (840 fits), not from the saved 1120
+      expect(onChange).toHaveBeenLastCalledWith(760);
+    });
+
+    it('applies the closest width step as a CSS variable', () => {
+      readerUI.setContentWidth(830);
+      const overlay = shadow().getElementById('overlay')!;
+      expect(overlay.style.getPropertyValue('--reader-width')).toBe('840px');
+      expect(shadow().getElementById('width-value')!.textContent).toBe('840');
+    });
+
+    it('changes width with [ and ] and reports it', () => {
+      readerUI.mount();
+      const onChange = vi.fn();
+      readerUI.onContentWidthChange(onChange);
+      readerUI.setContentWidth(680);
+      root().dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+      expect(onChange).toHaveBeenLastCalledWith(760);
+      root().dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }));
+      expect(onChange).toHaveBeenLastCalledWith(680);
+    });
+
+    it('fits more text per page when wider, less when the font is larger', () => {
+      readerUI.applyPreferences('Charter', 1, 22);
+      readerUI.setContentWidth(680);
+      const base = readerUI.getPageCapacity();
+      readerUI.setContentWidth(1000);
+      const wider = readerUI.getPageCapacity();
+      readerUI.applyPreferences('Charter', 1, 30);
+      const larger = readerUI.getPageCapacity();
+      expect(wider).toBeGreaterThan(base);
+      expect(larger).toBeLessThan(wider);
+    });
+  });
+
+  describe('keyboard isolation', () => {
+    const shadow = () => (readerUI as unknown as { shadowRoot: ShadowRoot }).shadowRoot;
+
+    it("still delivers keys to the reader's own fields (Enter to subscribe)", () => {
+      readerUI.mount();
+      const subscribe = vi.fn(async () => ({ success: true, message: 'ok' }));
+      readerUI.onEmailSubscribe(subscribe);
+      const input = shadow().querySelector('.subscribe-input') as HTMLInputElement;
+      input.value = 'reader@example.com';
+      input.focus();
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+      );
+      expect(subscribe).toHaveBeenCalledWith('reader@example.com');
+    });
+
+    const root = () => document.getElementById('reader-extension-root')!;
+
+    it('does not let reader keys reach the page (site shortcuts)', () => {
+      readerUI.mount();
+      const pageListener = vi.fn();
+      document.addEventListener('keydown', pageListener);
+      document.addEventListener('keyup', pageListener);
+      root().dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+      root().dispatchEvent(new KeyboardEvent('keyup', { key: 'c', bubbles: true }));
+      expect(pageListener).not.toHaveBeenCalled();
+      document.removeEventListener('keydown', pageListener);
+      document.removeEventListener('keyup', pageListener);
+    });
+
+    it('leaves keys to a focused memo field instead of navigating', () => {
+      readerUI.mount();
+      const controller = { handleKey: vi.fn(() => true) };
+      readerUI.setKeyboardController(controller);
+      const textarea = shadow().querySelector('.memo-textarea') as HTMLTextAreaElement;
+      shadow().getElementById('memo-modal')!.classList.add('visible');
+      textarea.focus();
+
+      // Real key events are composed: they cross the shadow boundary to the host
+      const space = new KeyboardEvent('keydown', {
+        key: ' ',
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      });
+      const pageListener = vi.fn();
+      document.addEventListener('keydown', pageListener);
+      textarea.dispatchEvent(space);
+      document.removeEventListener('keydown', pageListener);
+      expect(pageListener).not.toHaveBeenCalled();
+      expect(controller.handleKey).not.toHaveBeenCalled();
+      expect(space.defaultPrevented).toBe(false);
+
+      // Escape closes the memo instead of exiting the reader
+      const onExit = vi.fn();
+      readerUI.onExitRequested(onExit);
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true })
+      );
+      expect(onExit).not.toHaveBeenCalled();
+      expect(shadow().getElementById('memo-modal')!.classList.contains('visible')).toBe(false);
+    });
+  });
 });

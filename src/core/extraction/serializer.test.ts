@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Serializer } from './serializer';
+import { textWeight } from './html-utils';
 
 describe('Serializer', () => {
   describe('Basic Serialization', () => {
@@ -319,9 +320,26 @@ describe('Serializer', () => {
     it('should handle special characters', () => {
       const html = `<p>Special chars: &amp; &lt; &gt; &quot; &#x27; should be decoded properly in the output.</p>`;
       const result = Serializer.serialize(html);
-      expect(result.join(' ')).toContain('&');
-      expect(result.join(' ')).toContain('<');
-      expect(result.join(' ')).toContain('>');
+      // Output is HTML: special characters stay escaped so they display as text
+      expect(result.join(' ')).toContain('&amp; &lt; &gt;');
+      const rendered = document.createElement('div');
+      rendered.innerHTML = result.join(' ');
+      expect(rendered.textContent).toContain('Special chars: & < > " \'');
+    });
+
+    it('should keep code-like text instead of treating it as markup', () => {
+      const html = `<pre>public Mono&lt;CacheData&lt;T&gt;&gt; get(ID id);</pre>`;
+      const rendered = document.createElement('div');
+      rendered.innerHTML = Serializer.serialize(html).join(' ');
+      expect(rendered.textContent).toContain('Mono<CacheData<T>> get(ID id);');
+    });
+
+    it('should escape link text once', () => {
+      const result = Serializer.serialize(
+        '<p>See <a href="https://x.com/?a=1&amp;b=2">A &lt;B&gt;</a> for details on this topic.</p>'
+      );
+      expect(result[0]).toContain('<a href="https://x.com/?a=1&amp;b=2"');
+      expect(result[0]).toContain('>A &lt;B&gt;</a>');
     });
 
     it('should handle numbers and dates', () => {
@@ -737,5 +755,85 @@ describe('Serializer', () => {
       const result = Serializer.serialize(html);
       expect(result.length).toBeGreaterThanOrEqual(1);
     });
+  });
+});
+
+describe('Serializer images', () => {
+  it('keeps a figure as its own paragraph with caption', () => {
+    const result = Serializer.serialize(
+      '<p>Text before the image goes here.</p><figure><img src="https://x.com/a.png" alt="A chart"><figcaption>Figure 1. Sales</figcaption></figure><p>Text after the image goes here.</p>'
+    );
+    expect(result).toHaveLength(3);
+    expect(result[1]).toBe(
+      '<figure class="parsely-figure"><img src="https://x.com/a.png" alt="A chart"><figcaption>Figure 1. Sales</figcaption></figure>'
+    );
+    expect(result[0]).toContain('Text before');
+    expect(result[2]).toContain('Text after');
+  });
+
+  it('splits a paragraph around an inline image', () => {
+    const result = Serializer.serialize(
+      '<p>First part of the paragraph text. <img src="https://x.com/b.jpg"> Second part of the paragraph.</p>'
+    );
+    expect(result).toHaveLength(3);
+    expect(result[1]).toContain('<img src="https://x.com/b.jpg"');
+  });
+
+  it('keeps a linked image without the link wrapper', () => {
+    const result = Serializer.serialize(
+      '<a href="https://x.com/full.jpg"><img src="https://x.com/thumb.jpg"></a>'
+    );
+    expect(result).toEqual([
+      '<figure class="parsely-figure"><img src="https://x.com/thumb.jpg" alt=""></figure>',
+    ]);
+  });
+
+  it('resolves lazy-loaded image sources', () => {
+    const result = Serializer.serialize(
+      '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="https://x.com/real.png">'
+    );
+    expect(result[0]).toContain('src="https://x.com/real.png"');
+  });
+
+  it('drops tracking pixels and icons', () => {
+    const result = Serializer.serialize(
+      '<p>Some paragraph text that is long enough.<img src="https://x.com/p.gif" width="1" height="1"></p>'
+    );
+    expect(result).toEqual(['Some paragraph text that is long enough.']);
+  });
+
+  it('preserves URLs with punctuation and alt text with spaces', () => {
+    const result = Serializer.serialize(
+      '<img src="https://x.com/a.b-c_(1)!.png?x=1&y=2" alt="Said Hello. World">'
+    );
+    expect(result[0]).toContain('src="https://x.com/a.b-c_(1)!.png?x=1&amp;y=2"');
+    expect(result[0]).toContain('alt="Said Hello. World"');
+  });
+});
+
+describe('Serializer long paragraphs', () => {
+  const ko =
+    '집중은 한 가지 문제에 오래 머무르는 능력이며, 이는 알림과 방해가 많은 환경에서 점점 더 얻기 어려워지고 있습니다. ';
+
+  it('splits a long Korean paragraph between sentences', () => {
+    const result = Serializer.serialize(`<p>${ko.repeat(14)}</p>`);
+    expect(result.length).toBeGreaterThan(1);
+    for (const p of result) {
+      expect(p.endsWith('있습니다.')).toBe(true);
+      // Measured by visual width: Hangul counts double against the 600 limit
+      expect(textWeight(p)).toBeLessThanOrEqual(600);
+    }
+    expect(result.join(' ').split('집중은').length - 1).toBe(14);
+  });
+
+  it('splits at CJK full stops without spaces', () => {
+    const zh = '专注是一种长时间停留在一个问题上的能力。'.repeat(40);
+    const result = Serializer.serialize(`<p>${zh}</p>`);
+    expect(result.length).toBeGreaterThan(1);
+    expect(result.every((p) => p.endsWith('。'))).toBe(true);
+  });
+
+  it('keeps a short Korean paragraph whole', () => {
+    expect(Serializer.serialize(`<p>${ko.repeat(3)}</p>`)).toHaveLength(1);
   });
 });

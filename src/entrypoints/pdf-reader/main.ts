@@ -79,6 +79,15 @@ async function loadPdf(url: string) {
       width: p.width,
     }));
 
+    // Update article index
+    await ProgressStorage.upsertArticleEntry({
+      url,
+      title,
+      siteName: null,
+      totalParagraphs: paragraphs.length,
+      lastActivityAt: Date.now(),
+    });
+
     // Create UI (wraps ReaderUI with PDF preview)
     ui = new PDFReaderUI();
     await ui.initialize(pdfDoc, extractionResult);
@@ -127,6 +136,7 @@ async function loadPdf(url: string) {
     // Setup callbacks
     ui.onMemoSave(async (paragraphIndex, text) => {
       await ProgressStorage.saveMemo(url, paragraphIndex, text);
+      await ProgressStorage.refreshArticleEntryCounts(url);
     });
 
     ui.onBookmarkToggle(async (paragraphIndex, paragraphText) => {
@@ -146,6 +156,7 @@ async function loadPdf(url: string) {
         ui?.setBookmarkState(true);
       }
       await refreshLists();
+      await ProgressStorage.refreshArticleEntryCounts(url);
     });
 
     ui.onFontChange(async (fontFamily) => {
@@ -156,6 +167,11 @@ async function loadPdf(url: string) {
     ui.onOpacityChange(async (level) => {
       const currentPrefs = await ProgressStorage.getPreferences();
       await ProgressStorage.savePreferences({ ...currentPrefs, opacityLevel: level });
+    });
+
+    ui.setContentWidth(prefs.contentWidth);
+    ui.onContentWidthChange(async (contentWidth) => {
+      await ProgressStorage.savePreferences({ contentWidth });
     });
 
     ui.onFontSizeChange(async (fontSize) => {
@@ -176,6 +192,7 @@ async function loadPdf(url: string) {
     ui.onHighlightNote(async (paragraphIndex, selectedText, note) => {
       await ProgressStorage.saveHighlightNote(url, paragraphIndex, selectedText, note);
       await refreshLists();
+      await ProgressStorage.refreshArticleEntryCounts(url);
     });
 
     ui.onGoToParagraph((index) => {

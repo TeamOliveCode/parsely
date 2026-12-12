@@ -47,3 +47,7 @@ coverage/
 # LLM
 .claude
 .docs
+
+marketing
+# Tools
+.serena

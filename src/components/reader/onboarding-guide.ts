@@ -15,7 +15,8 @@ export class OnboardingGuide {
     {
       targetId: 'paragraph-container',
       title: 'Focus Reading',
-      description: 'Read one paragraph at a time. Use arrow keys (← → ↑ ↓) or click to navigate. Drag text to add notes.',
+      description:
+        'Read one paragraph at a time. Use arrow keys (← → ↑ ↓) or click to navigate. Drag text to add notes.',
       position: 'bottom',
     },
     {

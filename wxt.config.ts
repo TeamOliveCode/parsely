@@ -17,6 +17,9 @@ export default defineConfig({
       '.claude/**',
       '.docs/**',
       'ini/**',
+      '.serena/**',
+      'marketing/**',
+      'output/**',
     ],
   },
   manifest: ({ browser, manifestVersion }) => {

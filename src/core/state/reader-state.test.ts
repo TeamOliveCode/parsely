@@ -434,9 +434,20 @@ describe('ReaderState', () => {
     it('should handle paragraphs with only whitespace', () => {
       const state = new ReaderState(['  ', '\t\n', '   ']);
 
-      // Whitespace-only paragraphs still count as 1 word each (split on /\s+/)
-      // 2 remaining paragraphs with 1 word each = 2 words / 225 WPM = rounds up to 1 min
-      expect(state.getRemainingMinutes()).toBe(1);
+      // Whitespace-only paragraphs have no words
+      expect(state.getRemainingMinutes()).toBe(0);
+    });
+
+    it('should not count markup as words', () => {
+      const html = '<ul><li><strong>one</strong> two</li></ul><img src="https://x.com/a.png">';
+      const state = new ReaderState(['start', html, ...Array(224).fill('word')]);
+      // 2 + 224 = 226 words remaining -> 2 min; tags would push it further
+      expect(state.getRemainingMinutes()).toBe(2);
+      const imageOnly = new ReaderState([
+        'start',
+        '<figure><img src="https://x.com/a.png"></figure>',
+      ]);
+      expect(imageOnly.getRemainingMinutes()).toBe(0);
     });
 
     it('should handle very long paragraphs', () => {
@@ -497,6 +508,21 @@ describe('ReaderState', () => {
       // Should have captured different remaining values
       expect(remainingValues.length).toBe(3);
       expect(remainingValues[0]).toBeGreaterThan(remainingValues[1]);
+    });
+  });
+
+  describe('re-splitting (keepSession)', () => {
+    it('keeps the timer and pages-read count when only the split changes', () => {
+      const state = new ReaderState(['a', 'b', 'c', 'd']);
+      state.next();
+      state.next(); // read 3 pages
+      const before = state.getSessionStats();
+      state.setParagraphs(['ab', 'cd'], 1, true);
+      const after = state.getSessionStats();
+      expect(after.paragraphsRead).toBe(3);
+      expect(after.timeSpentMs).toBeGreaterThanOrEqual(before.timeSpentMs);
+      state.setParagraphs(['x', 'y'], 0);
+      expect(state.getSessionStats().paragraphsRead).toBe(1);
     });
   });
 });

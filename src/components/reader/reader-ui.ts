@@ -13,8 +13,13 @@ import type {
   HighlightNote,
   ParagraphMetadata,
   OnParagraphChangeCallback,
+  PageUnit,
+  PageUnitChangeCallback,
+  ContentWidthChangeCallback,
+  BookmarkDeleteCallback,
 } from '../../types';
 import type { ScrollController } from '../../core/navigation/scroll-controller';
+import { htmlToPlainText, sanitizeReaderHtml } from '../../core/extraction/html-utils';
 import { OnboardingGuide } from './onboarding-guide';
 
 export class ReaderUI {
@@ -33,6 +38,10 @@ export class ReaderUI {
   private highlightNoteCallback: HighlightNoteCallback | null = null;
   private goToParagraphCallback: GoToParagraphCallback | null = null;
   private paragraphChangeCallback: OnParagraphChangeCallback | null = null;
+  private pageUnitChangeCallback: PageUnitChangeCallback | null = null;
+  private contentWidthChangeCallback: ContentWidthChangeCallback | null = null;
+  private bookmarkDeleteCallback: BookmarkDeleteCallback | null = null;
+  private currentPageUnit: PageUnit = 'paragraph';
 
   private allBookmarks: Bookmark[] = [];
   private paragraphMetadata: ParagraphMetadata[] = [];
@@ -66,6 +75,18 @@ export class ReaderUI {
   ];
 
   private fontSizeOptions = [12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32];
+
+  // Reading column width in px (capped to the window in CSS)
+  private contentWidthOptions = [560, 620, 680, 760, 840, 920, 1000, 1120];
+  private currentContentWidthIndex: number = 2; // 680px
+
+  // Space kept clear above (title bar) and below (toolbar) the reading area
+  private static readonly RESERVED_VERTICAL_SPACE = 210;
+  // Space kept clear on each side so the text never runs under the bottom-left
+  // controls (brightness/size/width) or the minimap and settings button
+  private static readonly RESERVED_HORIZONTAL_SPACE = 420;
+  // PDF preview: 60px left offset + 350px max width + 20px gap, on both sides
+  private static readonly RESERVED_WITH_SIDE_PREVIEW = 860;
   private currentFontSizeIndex: number = 5; // Default to 22px (closest to 21)
 
   private paragraphCountOptions: (1 | 3 | 5)[] = [1, 3, 5];
@@ -155,7 +176,7 @@ export class ReaderUI {
       #time-left { font-variant-numeric: tabular-nums; }
       #exit-hint { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 1px; opacity: 0.6; }
       #focus-card {
-        max-width: 680px; width: 100%; max-height: 70vh;
+        width: 100%; max-height: var(--reader-max-height);
         font-family: 'Charter', 'Georgia', serif; font-size: 21px; line-height: 1.65;
         text-align: left; opacity: 1; transition: opacity 0.1s ease-in-out, transform 0.1s ease-out;
         cursor: default; user-select: text; will-change: opacity, transform;
@@ -168,9 +189,95 @@ export class ReaderUI {
       }
       #focus-card a:hover { color: #a5f3fc; text-decoration-color: rgba(165, 243, 252, 0.6); }
       #focus-card a:visited { color: #c4b5fd; text-decoration-color: rgba(196, 181, 253, 0.4); }
+      #overlay {
+        --reader-width: 680px;
+        --reader-max-height: max(240px, calc(100vh - ${ReaderUI.RESERVED_VERTICAL_SPACE}px));
+      }
       #paragraph-container {
-        max-width: 680px; width: 100%; max-height: 70vh; overflow-y: auto;
+        position: relative;
+        max-width: min(
+          var(--reader-width),
+          max(560px, calc(100vw - var(--reader-reserved-x, ${ReaderUI.RESERVED_HORIZONTAL_SPACE}px))),
+          calc(100vw - 48px)
+        );
+        width: 100%; max-height: var(--reader-max-height); overflow-y: auto;
         scrollbar-width: none; -ms-overflow-style: none;
+      }
+      /* A page taller than the screen: fade the edge that has more text beyond it */
+      #focus-card.more-below {
+        mask-image: linear-gradient(to bottom, black calc(100% - 3em), transparent);
+        -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 3em), transparent);
+      }
+      #focus-card.more-above {
+        mask-image: linear-gradient(to bottom, transparent, black 3em);
+        -webkit-mask-image: linear-gradient(to bottom, transparent, black 3em);
+      }
+      #focus-card.more-above.more-below {
+        mask-image: linear-gradient(to bottom, transparent, black 3em, black calc(100% - 3em), transparent);
+        -webkit-mask-image: linear-gradient(to bottom, transparent, black 3em, black calc(100% - 3em), transparent);
+      }
+      #more-hint {
+        position: fixed; bottom: 92px; left: 50%; transform: translateX(-50%);
+        font-size: 0.7rem; letter-spacing: 0.5px; color: rgba(255, 255, 255, 0.45);
+        pointer-events: none; opacity: 0; transition: opacity 0.2s ease;
+      }
+      #more-hint.visible { opacity: 1; }
+      /* Structured page content (section pages, images) */
+      #paragraph-container p { margin: 0 0 0.7em; }
+      #paragraph-container p:last-child { margin-bottom: 0; }
+      #paragraph-container h1, #paragraph-container h2, #paragraph-container h3,
+      #paragraph-container h4, #paragraph-container h5, #paragraph-container h6 {
+        font-size: 1.12em; font-weight: 700; line-height: 1.35; margin: 0 0 0.6em; color: #fff;
+      }
+      #paragraph-container ul, #paragraph-container ol { margin: 0 0 0.7em; padding-left: 1.25em; }
+      #paragraph-container ul:last-child, #paragraph-container ol:last-child { margin-bottom: 0; }
+      #paragraph-container li { margin: 0.3em 0; }
+      #paragraph-container li::marker { color: rgba(255, 255, 255, 0.4); }
+      #paragraph-container li ul, #paragraph-container li ol { margin: 0.25em 0 0.4em; }
+      #paragraph-container li li { font-size: 0.9em; color: rgba(224, 224, 224, 0.82); }
+      #paragraph-container strong, #paragraph-container b { color: #fff; font-weight: 700; }
+      #paragraph-container blockquote {
+        margin: 0 0 0.7em; padding-left: 1em; border-left: 3px solid rgba(255, 255, 255, 0.25);
+      }
+      #paragraph-container code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82em;
+        background: rgba(255, 255, 255, 0.08); padding: 0.1em 0.35em; border-radius: 4px;
+      }
+      #paragraph-container pre {
+        white-space: pre-wrap; font-size: 0.8em; background: rgba(255, 255, 255, 0.05);
+        padding: 0.8em 1em; border-radius: 6px;
+      }
+      #paragraph-container pre code { background: none; padding: 0; }
+      #paragraph-container .parsely-section-label {
+        font-family: 'Inter', system-ui, sans-serif; font-size: 0.62em; font-weight: 600;
+        letter-spacing: 0.02em; color: rgba(255, 255, 255, 0.45); margin: 0 0 0.8em;
+      }
+      #paragraph-container .parsely-table { overflow-x: auto; margin: 0 0 0.7em; }
+      #paragraph-container table { border-collapse: collapse; font-size: 0.78em; line-height: 1.45; }
+      #paragraph-container th, #paragraph-container td {
+        border: 1px solid rgba(255, 255, 255, 0.15); padding: 0.35em 0.6em; text-align: left;
+        vertical-align: top;
+      }
+      #paragraph-container th { color: #fff; font-weight: 700; background: rgba(255, 255, 255, 0.05); }
+      #paragraph-container caption { font-size: 0.9em; color: rgba(255, 255, 255, 0.55); padding-bottom: 0.4em; }
+      #paragraph-container figure { margin: 0; }
+      #paragraph-container img {
+        display: block; max-width: 100%; max-height: calc(var(--reader-max-height) - 4em); height: auto; margin: 0 auto;
+        object-fit: contain; border-radius: 6px;
+      }
+      #paragraph-container figcaption {
+        font-size: 0.65em; line-height: 1.5; text-align: center;
+        color: rgba(255, 255, 255, 0.55); margin-top: 0.8em;
+      }
+      #paragraph-container .image-unavailable {
+        font-size: 0.7em; text-align: center; color: rgba(255, 255, 255, 0.45);
+        padding: 2em 1em; border: 1px dashed rgba(255, 255, 255, 0.2); border-radius: 6px;
+      }
+      .context-paragraph img { max-height: 4.5em; width: auto; }
+      .context-paragraph a { color: inherit; }
+      .context-paragraph strong, .context-paragraph b, .context-paragraph h1, .context-paragraph h2,
+      .context-paragraph h3, .context-paragraph h4, .context-paragraph h5, .context-paragraph h6 {
+        color: inherit;
       }
       #paragraph-container::-webkit-scrollbar { display: none; }
       .context-paragraph {
@@ -334,6 +441,7 @@ export class ReaderUI {
         display: none; position: fixed; bottom: 84px; right: 24px; width: 280px;
         background: rgba(30, 30, 30, 0.95); border-radius: 12px; padding: 16px;
         backdrop-filter: blur(20px); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+        max-height: calc(100vh - 108px); overflow-y: auto; box-sizing: border-box;
       }
       #settings-panel.visible { display: block; }
       .settings-header {
@@ -359,16 +467,26 @@ export class ReaderUI {
         transition: all 0.2s ease;
       }
       .settings-action-btn:hover { background: rgba(255, 255, 255, 0.2); color: rgba(255, 255, 255, 0.9); }
-      .opacity-btn, .count-btn, .spacing-btn {
+      .page-memo-toggle-btn {
+        width: 100%; padding: 8px 12px; border: none; background: rgba(255, 255, 255, 0.1);
+        color: rgba(255, 255, 255, 0.5); font-size: 0.75rem; font-weight: 500;
+        cursor: pointer; border-radius: 6px; transition: all 0.2s ease;
+      }
+      .page-memo-toggle-btn:hover { background: rgba(255, 255, 255, 0.2); }
+      .page-memo-toggle-btn.active { background: rgba(0, 255, 159, 0.2); color: #00ff9f; }
+      .settings-hint {
+        font-size: 0.65rem; color: rgba(255, 255, 255, 0.3); margin-top: 6px; line-height: 1.3;
+      }
+      .opacity-btn, .count-btn, .spacing-btn, .unit-btn {
         flex: 1; padding: 8px 8px; border: none; background: rgba(255, 255, 255, 0.1);
         color: rgba(255, 255, 255, 0.5); font-size: 0.7rem; font-weight: 500;
         text-transform: uppercase; letter-spacing: 0.5px; cursor: pointer;
         border-radius: 6px; transition: all 0.2s ease;
       }
-      .opacity-btn:hover, .count-btn:hover, .spacing-btn:hover {
+      .opacity-btn:hover, .count-btn:hover, .spacing-btn:hover, .unit-btn:hover {
         background: rgba(255, 255, 255, 0.15); color: rgba(255, 255, 255, 0.8);
       }
-      .opacity-btn.active, .count-btn.active, .spacing-btn.active {
+      .opacity-btn.active, .count-btn.active, .spacing-btn.active, .unit-btn.active {
         background: rgba(0, 255, 159, 0.2); color: #00ff9f;
       }
       .font-size-group { justify-content: center; align-items: center; }
@@ -559,6 +677,7 @@ export class ReaderUI {
         <button class="toolbar-btn" id="memo-btn" title="Add memo (M)">Memo</button>
         <button class="toolbar-btn" id="bookmark-btn" title="Toggle bookmark (B)">Bookmark</button>
         <button class="toolbar-btn" id="library-btn" title="View bookmarks & notes (L)">Library</button>
+        <button class="toolbar-btn" id="dashboard-btn" title="Open dashboard (D)">Dashboard</button>
         <div class="toolbar-divider"></div>
         <a class="toolbar-btn" id="feedback-btn" href="mailto:contact@olive-labs.com?subject=Parsely Feedback" title="Send feedback">Feedback</a>
       </div>
@@ -589,13 +708,28 @@ export class ReaderUI {
           <span class="font-size-value" id="font-size-value">22</span>
           <button class="font-size-btn" id="font-size-increase">+</button>
         </div>
+        <div class="bottom-left-row">
+          <span class="size-label">Width</span>
+          <button class="font-size-btn" id="width-decrease" title="Narrower ([)">−</button>
+          <span class="font-size-value" id="width-value">680</span>
+          <button class="font-size-btn" id="width-increase" title="Wider (])">+</button>
+        </div>
       </div>
+      <div id="more-hint">More below · ↓ / Space</div>
       <button id="settings-btn" title="Settings">⚙</button>
       <div id="settings-panel">
         <div class="settings-header">Settings</div>
         <div class="settings-section">
           <div class="settings-label">Shortcut <span class="shortcut-key">${navigator.userAgent.includes('Mac') ? '⌃⇧R' : 'Alt+R'}</span></div>
           <button class="settings-action-btn" id="shortcuts-btn">Change</button>
+        </div>
+        <div class="settings-section" id="page-unit-section" style="display: none;">
+          <div class="settings-label">Page Unit</div>
+          <div class="settings-btn-group">
+            <button class="unit-btn active" data-unit="paragraph">Paragraph</button>
+            <button class="unit-btn" data-unit="section">Section</button>
+          </div>
+          <div class="settings-hint">Section shows a heading with its list or paragraphs on one page</div>
         </div>
         <div class="settings-section">
           <div class="settings-label">Paragraphs</div>
@@ -616,6 +750,13 @@ export class ReaderUI {
         <div class="settings-section">
           <div class="settings-label">Font</div>
           <div id="font-options"></div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-label">Page Memos</div>
+          <div class="settings-btn-group">
+            <button class="page-memo-toggle-btn" id="page-memo-toggle" data-enabled="false">Off</button>
+          </div>
+          <div class="settings-hint">Highlight text on any page to save memos</div>
         </div>
       </div>
       <div id="memo-modal">
@@ -659,6 +800,92 @@ export class ReaderUI {
     `;
   }
 
+  private changeContentWidth(delta: number): void {
+    // Step from the width actually shown (a saved width may exceed this window)
+    const max = this.getMaxContentWidth();
+    let current = this.currentContentWidthIndex;
+    while (current > 0 && this.contentWidthOptions[current] > max) current--;
+    const newIndex = current + delta;
+    if (newIndex < 0 || newIndex >= this.contentWidthOptions.length) return;
+    if (delta > 0 && this.contentWidthOptions[newIndex] > max) return;
+    this.currentContentWidthIndex = newIndex;
+    this.applyContentWidth();
+    this.contentWidthChangeCallback?.(this.contentWidthOptions[newIndex]);
+  }
+
+  private applyContentWidth(): void {
+    const width = this.contentWidthOptions[this.currentContentWidthIndex];
+    const overlay = this.shadowRoot.getElementById('overlay');
+    overlay?.style.setProperty('--reader-width', `${width}px`);
+    overlay?.style.setProperty('--reader-reserved-x', `${this.getReservedHorizontalSpace()}px`);
+    this.relayout();
+  }
+
+  /** Widest column the window allows (the CSS caps the width the same way). */
+  private getMaxContentWidth(): number {
+    return Math.min(
+      Math.max(this.contentWidthOptions[0], window.innerWidth - this.getReservedHorizontalSpace()),
+      window.innerWidth - 48
+    );
+  }
+
+  /**
+   * Horizontal space kept free around the column. With the PDF preview showing on
+   * the left (wide windows only), the column must stay clear of it on both sides.
+   */
+  private getReservedHorizontalSpace(): number {
+    const slot = this.shadowRoot.getElementById('reader-extension-slot-left');
+    const previewShown = !!slot && slot.childElementCount > 0 && window.innerWidth > 1100;
+    return previewShown ? ReaderUI.RESERVED_WITH_SIDE_PREVIEW : ReaderUI.RESERVED_HORIZONTAL_SPACE;
+  }
+
+  /** Show the width actually used and disable + once the window is the limit. */
+  private updateWidthControls(): void {
+    const chosen = this.contentWidthOptions[this.currentContentWidthIndex];
+    const max = this.getMaxContentWidth();
+    const value = this.shadowRoot.getElementById('width-value');
+    if (value) value.textContent = `${Math.min(chosen, max)}`;
+    const decrease = this.shadowRoot.getElementById('width-decrease') as HTMLButtonElement | null;
+    const increase = this.shadowRoot.getElementById('width-increase') as HTMLButtonElement | null;
+    if (decrease) decrease.disabled = this.currentContentWidthIndex === 0;
+    if (increase)
+      increase.disabled =
+        this.currentContentWidthIndex === this.contentWidthOptions.length - 1 || chosen >= max;
+  }
+
+  /** Set the reading column width (px); the closest available step is used. */
+  public setContentWidth(width: number): void {
+    let closest = 0;
+    this.contentWidthOptions.forEach((option, i) => {
+      if (Math.abs(option - width) < Math.abs(this.contentWidthOptions[closest] - width))
+        closest = i;
+    });
+    this.currentContentWidthIndex = closest;
+    this.applyContentWidth();
+  }
+
+  public onContentWidthChange(callback: ContentWidthChangeCallback): void {
+    this.contentWidthChangeCallback = callback;
+  }
+
+  /**
+   * How much text fits on one page at the current width, font size and window
+   * height, in textWeight units. Used to size section pages.
+   */
+  public getPageCapacity(): number {
+    const fontSize = this.fontSizeOptions[this.currentFontSizeIndex];
+    const width = Math.min(
+      this.contentWidthOptions[this.currentContentWidthIndex],
+      this.getMaxContentWidth()
+    );
+    const height = Math.max(240, window.innerHeight - ReaderUI.RESERVED_VERTICAL_SPACE);
+    const lines = (height * 0.9) / (fontSize * 1.65);
+    // A narrow (Latin) character is about half the font size wide
+    const weightPerLine = width / (fontSize * 0.5);
+    // Leave room for list indents, margins and partly filled lines
+    return Math.max(300, Math.round(lines * weightPerLine * 0.85));
+  }
+
   private changeFontSize(delta: number): void {
     const newIndex = this.currentFontSizeIndex + delta;
     if (newIndex < 0 || newIndex >= this.fontSizeOptions.length) return;
@@ -672,12 +899,15 @@ export class ReaderUI {
 
   private applyFontSize(): void {
     const fontSize = this.fontSizeOptions[this.currentFontSizeIndex];
-    const card = this.shadowRoot.getElementById('focus-card');
-    const prev = this.shadowRoot.getElementById('prev-paragraph');
-    const next = this.shadowRoot.getElementById('next-paragraph');
-    if (card) card.style.fontSize = `${fontSize}px`;
-    if (prev) prev.style.fontSize = `${fontSize}px`;
-    if (next) next.style.fontSize = `${fontSize}px`;
+    this.getReadingElements().forEach((el) => (el.style.fontSize = `${fontSize}px`));
+    this.relayout();
+  }
+
+  /** The focus card and all context paragraphs (font settings apply to each). */
+  private getReadingElements(): HTMLElement[] {
+    return ['focus-card', 'prev-paragraph', 'next-paragraph', 'prev2-paragraph', 'next2-paragraph']
+      .map((id) => this.shadowRoot.getElementById(id))
+      .filter((el): el is HTMLElement => el !== null);
   }
 
   private updateFontSizeButtons(): void {
@@ -700,6 +930,9 @@ export class ReaderUI {
     this.shadowRoot
       .getElementById('library-btn')
       ?.addEventListener('click', () => this.openPanel('bookmarks'));
+    this.shadowRoot.getElementById('dashboard-btn')?.addEventListener('click', () => {
+      browser.runtime.sendMessage({ type: 'OPEN_DASHBOARD' });
+    });
   }
 
   private setupSettingsPanel(): void {
@@ -735,6 +968,16 @@ export class ReaderUI {
       });
     });
 
+    // Page unit buttons
+    this.shadowRoot.querySelectorAll('.unit-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const unit = (btn as HTMLElement).dataset.unit === 'section' ? 'section' : 'paragraph';
+        if (unit === this.currentPageUnit) return;
+        this.setPageUnit(unit);
+        this.pageUnitChangeCallback?.(unit);
+      });
+    });
+
     // Spacing buttons
     this.shadowRoot.querySelectorAll('.spacing-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -765,6 +1008,15 @@ export class ReaderUI {
       ?.addEventListener('click', () => this.changeFontSize(1));
     this.updateFontSizeButtons();
 
+    // Bottom-left controls: Width buttons
+    this.shadowRoot
+      .getElementById('width-decrease')
+      ?.addEventListener('click', () => this.changeContentWidth(-1));
+    this.shadowRoot
+      .getElementById('width-increase')
+      ?.addEventListener('click', () => this.changeContentWidth(1));
+    this.applyContentWidth();
+
     // Bottom-left controls: Opacity slider and presets
     this.setupOpacitySlider();
 
@@ -773,6 +1025,35 @@ export class ReaderUI {
     bottomLeftControls?.addEventListener('click', (e) => {
       e.stopPropagation();
     });
+
+    // Page Memos toggle
+    const pageMemoToggle = this.shadowRoot.getElementById('page-memo-toggle');
+    pageMemoToggle?.addEventListener('click', () => {
+      const isEnabled = pageMemoToggle.dataset.enabled === 'true';
+      const newEnabled = !isEnabled;
+      pageMemoToggle.dataset.enabled = String(newEnabled);
+      pageMemoToggle.textContent = newEnabled ? 'On' : 'Off';
+      pageMemoToggle.classList.toggle('active', newEnabled);
+      browser.runtime.sendMessage({ type: 'TOGGLE_PAGE_MEMOS_FROM_SETTINGS', enabled: newEnabled });
+    });
+
+    // Initialize page memo toggle state
+    this.initPageMemoToggle();
+  }
+
+  private async initPageMemoToggle(): Promise<void> {
+    try {
+      const { ProgressStorage } = await import('../../features/storage/progress-storage');
+      const prefs = await ProgressStorage.getPreferences();
+      const toggle = this.shadowRoot.getElementById('page-memo-toggle');
+      if (toggle) {
+        toggle.dataset.enabled = String(prefs.pageMemosEnabled);
+        toggle.textContent = prefs.pageMemosEnabled ? 'On' : 'Off';
+        toggle.classList.toggle('active', prefs.pageMemosEnabled);
+      }
+    } catch {
+      // Extension context invalidated
+    }
   }
 
   private toggleSettingsPanel(): void {
@@ -789,6 +1070,21 @@ export class ReaderUI {
     if (this.paragraphCountChangeCallback) {
       this.paragraphCountChangeCallback(count);
     }
+  }
+
+  /** Show the given page unit as selected (does not notify). */
+  public setPageUnit(unit: PageUnit): void {
+    this.currentPageUnit = unit;
+    this.shadowRoot.querySelectorAll('.unit-btn').forEach((btn) => {
+      btn.classList.toggle('active', (btn as HTMLElement).dataset.unit === unit);
+    });
+  }
+
+  /** Registering a handler also shows the Page Unit setting (articles only, not PDFs). */
+  public onPageUnitChange(callback: PageUnitChangeCallback): void {
+    this.pageUnitChangeCallback = callback;
+    const section = this.shadowRoot.getElementById('page-unit-section');
+    if (section) section.style.display = '';
   }
 
   private setParagraphSpacing(spacing: 0 | 1 | 2): void {
@@ -991,10 +1287,10 @@ export class ReaderUI {
     container.innerHTML = currentBookmarks
       .sort((a, b) => a.paragraphIndex - b.paragraphIndex)
       .map(
-        (bookmark) => `
-        <div class="bookmark-item" data-index="${bookmark.paragraphIndex}">
-          <button class="bookmark-delete" data-index="${bookmark.paragraphIndex}">&times;</button>
-          <div class="bookmark-preview">${this.escapeHtml(bookmark.paragraphPreview)}</div>
+        (bookmark, position) => `
+        <div class="bookmark-item" data-index="${bookmark.paragraphIndex}" data-position="${position}">
+          <button class="bookmark-delete" data-index="${bookmark.paragraphIndex}" data-position="${position}">&times;</button>
+          <div class="bookmark-preview">${this.escapeHtml(htmlToPlainText(bookmark.paragraphPreview))}</div>
           <div class="bookmark-meta">Paragraph ${bookmark.paragraphIndex + 1}</div>
         </div>
       `
@@ -1005,7 +1301,9 @@ export class ReaderUI {
         if ((e.target as HTMLElement).classList.contains('bookmark-delete')) return;
         const index = parseInt((item as HTMLElement).dataset.index || '0');
         if (this.goToParagraphCallback) {
-          this.goToParagraphCallback(index);
+          const bookmark =
+            currentBookmarks[parseInt((item as HTMLElement).dataset.position || '-1')];
+          this.goToParagraphCallback(index, bookmark?.paragraphPreview);
           this.closePanel();
         }
       });
@@ -1014,7 +1312,10 @@ export class ReaderUI {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const index = parseInt((btn as HTMLElement).dataset.index || '0');
-        if (this.bookmarkCallback) this.bookmarkCallback(index, '');
+        const bookmark = currentBookmarks[parseInt((btn as HTMLElement).dataset.position || '-1')];
+        // Delete exactly this bookmark when the host can (indexes may repeat across splits)
+        if (this.bookmarkDeleteCallback && bookmark) this.bookmarkDeleteCallback(bookmark);
+        else if (this.bookmarkCallback) this.bookmarkCallback(index, '');
       });
     });
   }
@@ -1045,7 +1346,8 @@ export class ReaderUI {
         if ((e.target as HTMLElement).classList.contains('note-delete')) return;
         const index = parseInt((item as HTMLElement).dataset.index || '0');
         if (this.goToParagraphCallback) {
-          this.goToParagraphCallback(index);
+          const note = notes[parseInt((item as HTMLElement).dataset.noteIdx || '-1')];
+          this.goToParagraphCallback(index, note?.selectedText);
           this.closePanel();
         }
       });
@@ -1157,12 +1459,7 @@ export class ReaderUI {
   private setFont(index: number): void {
     this.currentFontIndex = index;
     const font = this.fontOptions[index];
-    const card = this.shadowRoot.getElementById('focus-card');
-    const prev = this.shadowRoot.getElementById('prev-paragraph');
-    const next = this.shadowRoot.getElementById('next-paragraph');
-    if (card) card.style.fontFamily = font.family;
-    if (prev) prev.style.fontFamily = font.family;
-    if (next) next.style.fontFamily = font.family;
+    this.getReadingElements().forEach((el) => (el.style.fontFamily = font.family));
     this.shadowRoot
       .querySelectorAll('.font-option')
       .forEach((opt, i) => opt.classList.toggle('active', i === index));
@@ -1370,8 +1667,10 @@ export class ReaderUI {
       card.style.display = 'block';
       card.classList.add('card-hidden');
       await new Promise((r) => setTimeout(r, 100));
-      // Use innerHTML to support clickable links (content is sanitized by Serializer)
+      // Use innerHTML for links, lists and images (sanitized to a safe subset)
       card.innerHTML = this.sanitizeHtml(text);
+      card.scrollTop = 0;
+      this.handleImageErrors(card);
 
       // Show/hide context paragraphs based on paragraphCount setting
       const showLevel1 = this.currentParagraphCount >= 3;
@@ -1398,70 +1697,37 @@ export class ReaderUI {
         next2Paragraph.style.display = showLevel2 && next2Text ? 'block' : 'none';
       }
 
-      // Scroll to center the focus card
-      if (container) {
-        let scrollOffset = 0;
-        if (showLevel2 && prev2Paragraph) scrollOffset += prev2Paragraph.offsetHeight + 16;
-        if (showLevel1 && prevParagraph) scrollOffset += prevParagraph.offsetHeight + 24;
-        container.scrollTop = scrollOffset;
-      }
+      // Center the card using measured positions; images change sizes as they load
+      container?.querySelectorAll('img').forEach((img) => {
+        if (!img.complete) img.addEventListener('load', () => this.relayout(), { once: true });
+      });
+      this.relayout();
       card.classList.remove('card-hidden');
     }
   }
 
+  /** Replace images that fail to load with a short notice instead of a broken icon. */
+  private handleImageErrors(root: HTMLElement): void {
+    root.querySelectorAll('img').forEach((img) => {
+      img.addEventListener(
+        'error',
+        () => {
+          const notice = document.createElement('div');
+          notice.className = 'image-unavailable';
+          notice.textContent = img.alt ? `Image unavailable: ${img.alt}` : 'Image unavailable';
+          img.replaceWith(notice);
+        },
+        { once: true }
+      );
+    });
+  }
+
   /**
-   * Sanitize HTML to only allow safe anchor tags
-   * This provides defense-in-depth even though Serializer already sanitizes
+   * Sanitize page HTML to the reader-safe subset (structure, emphasis, links, images).
+   * Defense-in-depth: content is already built from sanitized parts.
    */
   private sanitizeHtml(html: string): string {
-    // Create a temporary element to parse the HTML
-    const temp = document.createElement('div');
-    temp.innerHTML = html;
-
-    // Process all elements, keeping only safe ones
-    const processNode = (node: Node): Node | null => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        return node.cloneNode(true);
-      }
-      if (node.nodeType === Node.ELEMENT_NODE) {
-        const el = node as HTMLElement;
-        const tagName = el.tagName.toLowerCase();
-
-        // Only allow anchor tags with safe attributes
-        if (tagName === 'a') {
-          const newA = document.createElement('a');
-          const href = el.getAttribute('href');
-          if (href && !href.toLowerCase().startsWith('javascript:')) {
-            newA.setAttribute('href', href);
-            newA.setAttribute('target', '_blank');
-            newA.setAttribute('rel', 'noopener noreferrer');
-            // Recursively process children
-            el.childNodes.forEach((child) => {
-              const processed = processNode(child);
-              if (processed) newA.appendChild(processed);
-            });
-            return newA;
-          }
-        }
-
-        // For other elements, just process children and return as text
-        const fragment = document.createDocumentFragment();
-        el.childNodes.forEach((child) => {
-          const processed = processNode(child);
-          if (processed) fragment.appendChild(processed);
-        });
-        return fragment;
-      }
-      return null;
-    };
-
-    const result = document.createElement('div');
-    temp.childNodes.forEach((child) => {
-      const processed = processNode(child);
-      if (processed) result.appendChild(processed);
-    });
-
-    return result.innerHTML;
+    return sanitizeReaderHtml(html);
   }
 
   public showCompletion(stats: { timeSpentMs: number; paragraphsRead: number }) {
@@ -1495,21 +1761,55 @@ export class ReaderUI {
     this.container.addEventListener(
       'wheel',
       (e) => {
+        // Let open panels (settings, library) scroll natively
+        if (
+          this.shadowRoot.querySelector('#settings-panel.visible:hover, #side-panel.visible:hover')
+        ) {
+          e.stopPropagation();
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
+        // A page taller than the screen scrolls first, then the wheel turns the page
+        if (this.scrollFocusCard(e.deltaY)) return;
         if (this.scrollController) {
           this.scrollController.handleWheel(e.deltaY);
         }
       },
       { passive: false, capture: true }
     );
+    // Keys pressed in the reader never reach the page: sites' own shortcuts
+    // (e.g. GeekNews single-letter keys) would otherwise fire, even while typing a memo.
+    // Stopped while bubbling, after the reader's own fields have handled them.
+    for (const type of ['keydown', 'keyup', 'keypress'] as const) {
+      this.container.addEventListener(type, (e) => e.stopPropagation());
+    }
     this.container.addEventListener(
       'keydown',
       (e) => {
+        // Typing in a memo/note field: keys belong to the field
+        if (this.isTypingInField()) {
+          if (e.key === 'Escape') this.closeAllModals();
+          return;
+        }
+
         if (e.key === 'Escape') {
           if (this.exitRequestedCallback) this.exitRequestedCallback();
           return;
         }
+
+        if (e.key === '[' || e.key === ']') {
+          this.changeContentWidth(e.key === '[' ? -1 : 1);
+          e.preventDefault();
+          return;
+        }
+
+        // A page taller than the screen: Down/Space/PageDown scroll it before turning the page
+        if (this.scrollFocusCardByKey(e.key, e.shiftKey)) {
+          e.preventDefault();
+          return;
+        }
+
         if (this.keyboardController) {
           const handled = this.keyboardController.handleKey(e.key);
           if (handled) {
@@ -1529,6 +1829,90 @@ export class ReaderUI {
       { capture: true }
     );
     this.setupClickNavigation();
+
+    const card = this.shadowRoot.getElementById('focus-card');
+    card?.addEventListener('scroll', () => this.updateOverflowState(), { passive: true });
+    window.addEventListener('resize', this.handleResize);
+  }
+
+  private isTypingInField(): boolean {
+    const active = this.shadowRoot.activeElement as HTMLElement | null;
+    if (!active) return false;
+    return (
+      active.tagName === 'TEXTAREA' ||
+      active.tagName === 'INPUT' ||
+      active.tagName === 'SELECT' ||
+      active.isContentEditable
+    );
+  }
+
+  private closeAllModals(): void {
+    this.closeMemoModal();
+    this.closeHighlightModal();
+    this.closeSubscribeModal();
+    (this.shadowRoot.activeElement as HTMLElement | null)?.blur();
+    this.container.focus();
+  }
+
+  /** Keyboard paging inside an overflowing card. Returns true if it scrolled. */
+  private scrollFocusCardByKey(key: string, shift: boolean): boolean {
+    const forward = key === 'ArrowDown' || key === 'PageDown' || (key === ' ' && !shift);
+    const backward = key === 'ArrowUp' || key === 'PageUp' || (key === ' ' && shift);
+    if (!forward && !backward) return false;
+    const card = this.shadowRoot.getElementById('focus-card');
+    if (!card) return false;
+    const step = Math.max(40, card.clientHeight * 0.85);
+    return this.scrollFocusCard(forward ? step : -step, 'smooth');
+  }
+
+  /** Update the fade on the card's edges and the "more below" hint. */
+  private updateOverflowState(): void {
+    const card = this.shadowRoot.getElementById('focus-card');
+    const hint = this.shadowRoot.getElementById('more-hint');
+    if (!card) return;
+    const maxScroll = card.scrollHeight - card.clientHeight;
+    const overflowing = maxScroll > 2 && card.style.display !== 'none';
+    const moreBelow = overflowing && card.scrollTop < maxScroll - 1;
+    card.classList.toggle('more-below', moreBelow);
+    card.classList.toggle('more-above', overflowing && card.scrollTop > 1);
+    hint?.classList.toggle('visible', moreBelow);
+  }
+
+  /**
+   * Put the focus card in the middle of the reading area (or at its top when the
+   * card is taller), using real positions so margins and spacing never cut it off.
+   */
+  private centerFocusCard(): void {
+    const container = this.shadowRoot.getElementById('paragraph-container');
+    const card = this.shadowRoot.getElementById('focus-card');
+    if (!container || !card || card.style.display === 'none') return;
+    const spare = container.clientHeight - card.offsetHeight;
+    container.scrollTop = card.offsetTop - Math.max(0, spare / 2);
+  }
+
+  /** Re-measure after anything that changes sizes (content, font, width, images, window). */
+  private relayout(): void {
+    this.shadowRoot
+      .getElementById('overlay')
+      ?.style.setProperty('--reader-reserved-x', `${this.getReservedHorizontalSpace()}px`);
+    this.updateWidthControls();
+    this.centerFocusCard();
+    this.updateOverflowState();
+  }
+
+  private readonly handleResize = () => this.relayout();
+
+  /** Scroll the focus card if it overflows in that direction. Returns true if it scrolled. */
+  private scrollFocusCard(deltaY: number, behavior: ScrollBehavior = 'auto'): boolean {
+    const card = this.shadowRoot.getElementById('focus-card');
+    if (!card || card.style.display === 'none') return false;
+    const maxScroll = card.scrollHeight - card.clientHeight;
+    if (maxScroll <= 2) return false;
+    const atTop = card.scrollTop <= 1;
+    const atBottom = card.scrollTop >= maxScroll - 1;
+    if ((deltaY > 0 && atBottom) || (deltaY < 0 && atTop)) return false;
+    card.scrollBy({ top: deltaY, behavior });
+    return true;
   }
 
   private setupClickNavigation(): void {
@@ -1536,8 +1920,8 @@ export class ReaderUI {
     if (!paragraphContainer) return;
 
     paragraphContainer.addEventListener('click', (e) => {
-      // Ignore clicks on links
-      if ((e.target as HTMLElement).tagName === 'A') return;
+      // Ignore clicks on links (including text inside them)
+      if ((e.target as HTMLElement).closest('a')) return;
 
       // Ignore if highlight modal is open
       const highlightModal = this.shadowRoot.getElementById('highlight-modal');
@@ -1577,6 +1961,7 @@ export class ReaderUI {
     }
     this.keyboardController = null;
     this.exitRequestedCallback = null;
+    window.removeEventListener('resize', this.handleResize);
     this.container.innerHTML = '';
   }
 
@@ -1591,6 +1976,9 @@ export class ReaderUI {
   }
   public onBookmarkToggle(callback: BookmarkCallback): void {
     this.bookmarkCallback = callback;
+  }
+  public onBookmarkDelete(callback: BookmarkDeleteCallback): void {
+    this.bookmarkDeleteCallback = callback;
   }
   public onFontChange(callback: FontChangeCallback): void {
     this.fontChangeCallback = callback;

@@ -13,6 +13,9 @@ export interface Memo {
   paragraphIndex: number;
   text: string;
   createdAt: number;
+  // Start of the page's text when saved; finds the page again if the article
+  // is split differently later (page unit, width, font size). Absent on old memos.
+  anchor?: string;
 }
 
 // User bookmark
@@ -32,6 +35,11 @@ export interface HighlightNote {
   createdAt: number;
 }
 
+// How article content is split into reader pages
+// - paragraph: one paragraph / list item per page (default)
+// - section: a heading together with its paragraphs or list, packed to fit one screen
+export type PageUnit = 'paragraph' | 'section';
+
 // User preferences
 export interface UserPreferences {
   fontFamily: string;
@@ -39,6 +47,48 @@ export interface UserPreferences {
   fontSize: number;
   paragraphCount: 1 | 3 | 5;
   paragraphSpacing: 0 | 1 | 2; // 0: compact, 1: normal, 2: relaxed
+  pageMemosEnabled: boolean;
+  pageUnit: PageUnit;
+  contentWidth: number; // reading column width in px
+}
+
+// Global article index entry
+export interface ArticleEntry {
+  url: string;
+  title: string;
+  siteName: string | null;
+  firstReadAt: number;
+  lastActivityAt: number;
+  totalParagraphs: number;
+  memoCount: number;
+  bookmarkCount: number;
+  noteCount: number;
+}
+
+// Pre-reader page memo (outside reader, text selection on any page)
+export interface PageMemo {
+  id: string;
+  selectedText: string;
+  note: string;
+  createdAt: number;
+}
+
+// Search result for dashboard
+export interface SearchResult {
+  type: 'memo' | 'note' | 'bookmark' | 'page_memo';
+  url: string;
+  articleTitle: string;
+  text: string;
+  context: string;
+  createdAt: number;
+  paragraphIndex?: number;
+}
+
+// Dashboard filter options
+export interface DashboardFilters {
+  types: ('memo' | 'note' | 'bookmark' | 'page_memo')[];
+  dateRange: { start: number | null; end: number | null };
+  articleUrl: string | null;
 }
 
 // Subscription status
@@ -78,7 +128,12 @@ export type HighlightNoteCallback = (
   selectedText: string,
   note: string
 ) => void;
-export type GoToParagraphCallback = (paragraphIndex: number) => void;
+// hintText: text the target page should contain (bookmark preview, noted text),
+// used to relocate the page if the split changed since it was saved
+export type GoToParagraphCallback = (paragraphIndex: number, hintText?: string) => void;
+export type PageUnitChangeCallback = (unit: PageUnit) => void;
+export type BookmarkDeleteCallback = (bookmark: Bookmark) => void;
+export type ContentWidthChangeCallback = (width: number) => void;
 
 // Paragraph metadata for PDF position tracking
 export interface ParagraphMetadata {
@@ -90,7 +145,4 @@ export interface ParagraphMetadata {
 }
 
 // Callback when paragraph changes (for PDF preview updates)
-export type OnParagraphChangeCallback = (
-  index: number,
-  metadata: ParagraphMetadata | null
-) => void;
+export type OnParagraphChangeCallback = (index: number, metadata: ParagraphMetadata | null) => void;

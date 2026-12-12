@@ -1,3 +1,5 @@
+import { htmlToPlainText } from '../../core/extraction/html-utils';
+
 /**
  * Highlights the current sentence/paragraph on the source page
  * so users can see where they are in the original article.
@@ -66,7 +68,13 @@ export class SourceHighlighter {
     let currentElIdx = 0;
 
     for (let i = 0; i < serializedParagraphs.length; i++) {
-      const paraText = this.normalizeText(serializedParagraphs[i]);
+      // Pages are HTML (entities, lists): compare their visible text
+      // The repeated section heading on continuation pages isn't in the source there
+      const withoutLabel = serializedParagraphs[i].replace(
+        /<p class="parsely-section-label">[\s\S]*?<\/p>/g,
+        ''
+      );
+      const paraText = this.normalizeText(htmlToPlainText(withoutLabel));
 
       if (paraText.length < 5) {
         this.paragraphMappings.push({ element: null, textRange: null });

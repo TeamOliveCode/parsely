@@ -135,10 +135,7 @@ export class PDFReaderUI {
     this.pageIndicator = slot.querySelector('.pdf-page-indicator');
   }
 
-  private async updatePdfPreview(
-    index: number,
-    metadata: ParagraphMetadata | null
-  ): Promise<void> {
+  private async updatePdfPreview(index: number, metadata: ParagraphMetadata | null): Promise<void> {
     if (!metadata?.pageNum || !this.pdfDoc) return;
 
     await this.renderPdfPage(metadata.pageNum);
@@ -245,11 +242,7 @@ export class PDFReaderUI {
     this.readerUI.setScrollController(controller);
   }
 
-  public setParagraphs(
-    title: string,
-    paragraphs: string[],
-    metadata?: ParagraphMetadata[]
-  ): void {
+  public setParagraphs(title: string, paragraphs: string[], metadata?: ParagraphMetadata[]): void {
     this.readerUI.setParagraphs(title, paragraphs, metadata);
   }
 
@@ -366,6 +359,14 @@ export class PDFReaderUI {
 
   public onOpacityChange(callback: OpacityChangeCallback): void {
     this.readerUI.onOpacityChange(callback);
+  }
+
+  public setContentWidth(width: number): void {
+    this.readerUI.setContentWidth(width);
+  }
+
+  public onContentWidthChange(callback: (width: number) => void): void {
+    this.readerUI.onContentWidthChange(callback);
   }
 
   public onFontSizeChange(callback: FontSizeChangeCallback): void {

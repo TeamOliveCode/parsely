@@ -5,20 +5,43 @@ import type {
   UserPreferences,
   SubscriptionStatus,
   OnboardingStatus,
+  ArticleEntry,
+  PageMemo,
 } from '../../types';
 
 export class ProgressStorage {
   private static readonly KEY_PREFIX = 'reader_progress:';
+  private static readonly ANCHOR_PREFIX = 'reader_progress_anchor:';
   private static readonly MEMO_PREFIX = 'reader_memos:';
   private static readonly NOTES_PREFIX = 'reader_notes:';
   private static readonly BOOKMARKS_KEY = 'reader_bookmarks';
   private static readonly PREFS_KEY = 'reader_preferences';
   private static readonly SUBSCRIPTION_KEY = 'reader_subscription';
   private static readonly ONBOARDING_KEY = 'reader_onboarding';
+  private static readonly ARTICLE_INDEX_KEY = 'article_index';
+  private static readonly PAGE_MEMO_PREFIX = 'page_memos:';
 
-  public static async saveProgress(url: string, index: number): Promise<void> {
+  /**
+   * Save reading position. `anchor` is the start of the page's text; it lets the
+   * position be found again when the same article is split differently later
+   * (page unit changed, or the article itself changed).
+   */
+  public static async saveProgress(url: string, index: number, anchor?: string): Promise<void> {
     const key = this.getKey(url);
-    await browser.storage.local.set({ [key]: index });
+    const items: Record<string, unknown> = { [key]: index };
+    const anchorKey = `${this.ANCHOR_PREFIX}${url}`;
+    if (anchor) items[anchorKey] = anchor;
+    await browser.storage.local.set(items);
+    // A page without text (an image) has no anchor: drop the old one so it can't
+    // pull the position back to a page read earlier
+    if (anchor === '') await browser.storage.local.remove(anchorKey);
+  }
+
+  public static async getProgressAnchor(url: string): Promise<string | null> {
+    const key = `${this.ANCHOR_PREFIX}${url}`;
+    const result = await browser.storage.local.get(key);
+    const anchor = result[key];
+    return typeof anchor === 'string' ? anchor : null;
   }
 
   public static async getProgress(url: string): Promise<number | null> {
@@ -44,6 +67,12 @@ export class ProgressStorage {
       memos.splice(existingIndex, 1);
     }
 
+    const key = `${this.MEMO_PREFIX}${url}`;
+    await browser.storage.local.set({ [key]: memos });
+  }
+
+  /** Replace all memos of an article (the caller decides which page each belongs to). */
+  public static async setMemos(url: string, memos: Memo[]): Promise<void> {
     const key = `${this.MEMO_PREFIX}${url}`;
     await browser.storage.local.set({ [key]: memos });
   }
@@ -81,6 +110,12 @@ export class ProgressStorage {
       (b) => !(b.url === url && b.paragraphIndex === paragraphIndex)
     );
     await browser.storage.local.set({ [this.BOOKMARKS_KEY]: filtered });
+  }
+
+  /** Replace the bookmarks of one article, keeping every other article's. */
+  public static async setBookmarksForUrl(url: string, bookmarks: Bookmark[]): Promise<void> {
+    const others = (await this.getBookmarks()).filter((b) => b.url !== url);
+    await browser.storage.local.set({ [this.BOOKMARKS_KEY]: [...others, ...bookmarks] });
   }
 
   public static async getBookmarks(): Promise<Bookmark[]> {
@@ -160,6 +195,9 @@ export class ProgressStorage {
       fontSize: 21,
       paragraphCount: 3,
       paragraphSpacing: 1,
+      pageMemosEnabled: false,
+      pageUnit: 'paragraph',
+      contentWidth: 680,
     };
     return { ...defaults, ...(result[this.PREFS_KEY] as Partial<UserPreferences>) };
   }
@@ -220,9 +258,7 @@ export class ProgressStorage {
   // Onboarding functions
   public static async getOnboardingStatus(): Promise<OnboardingStatus> {
     const result = await browser.storage.local.get(this.ONBOARDING_KEY);
-    return (
-      (result[this.ONBOARDING_KEY] as OnboardingStatus) || { hasSeenOnboarding: false }
-    );
+    return (result[this.ONBOARDING_KEY] as OnboardingStatus) || { hasSeenOnboarding: false };
   }
 
   public static async setOnboardingCompleted(): Promise<void> {
@@ -236,5 +272,94 @@ export class ProgressStorage {
   public static async shouldShowOnboarding(): Promise<boolean> {
     const status = await this.getOnboardingStatus();
     return !status.hasSeenOnboarding;
+  }
+
+  // Article Index functions
+  public static async getArticleIndex(): Promise<ArticleEntry[]> {
+    const result = await browser.storage.local.get(this.ARTICLE_INDEX_KEY);
+    return (result[this.ARTICLE_INDEX_KEY] as ArticleEntry[]) || [];
+  }
+
+  public static async upsertArticleEntry(
+    entry: Partial<ArticleEntry> & { url: string }
+  ): Promise<void> {
+    const index = await this.getArticleIndex();
+    const existingIdx = index.findIndex((e) => e.url === entry.url);
+
+    if (existingIdx >= 0) {
+      index[existingIdx] = { ...index[existingIdx], ...entry };
+    } else {
+      const newEntry: ArticleEntry = {
+        url: entry.url,
+        title: entry.title || '',
+        siteName: entry.siteName ?? null,
+        firstReadAt: entry.firstReadAt || Date.now(),
+        lastActivityAt: entry.lastActivityAt || Date.now(),
+        totalParagraphs: entry.totalParagraphs || 0,
+        memoCount: entry.memoCount || 0,
+        bookmarkCount: entry.bookmarkCount || 0,
+        noteCount: entry.noteCount || 0,
+      };
+      index.push(newEntry);
+    }
+
+    await browser.storage.local.set({ [this.ARTICLE_INDEX_KEY]: index });
+  }
+
+  public static async removeArticleEntry(url: string): Promise<void> {
+    const index = await this.getArticleIndex();
+    const filtered = index.filter((e) => e.url !== url);
+    await browser.storage.local.set({ [this.ARTICLE_INDEX_KEY]: filtered });
+  }
+
+  public static async getArticleData(
+    url: string
+  ): Promise<{
+    memos: Memo[];
+    notes: HighlightNote[];
+    bookmarks: Bookmark[];
+    progress: number | null;
+    pageMemos: PageMemo[];
+  }> {
+    const memos = await this.getMemos(url);
+    const notes = await this.getHighlightNotes(url);
+    const allBookmarks = await this.getBookmarks();
+    const bookmarks = allBookmarks.filter((b) => b.url === url);
+    const progress = await this.getProgress(url);
+    const pageMemos = await this.getPageMemos(url);
+    return { memos, notes, bookmarks, progress, pageMemos };
+  }
+
+  // Update article entry counts from actual data
+  public static async refreshArticleEntryCounts(url: string): Promise<void> {
+    const data = await this.getArticleData(url);
+    await this.upsertArticleEntry({
+      url,
+      memoCount: data.memos.length,
+      bookmarkCount: data.bookmarks.length,
+      noteCount: data.notes.length + data.pageMemos.length,
+      lastActivityAt: Date.now(),
+    });
+  }
+
+  // Page Memo functions
+  public static async savePageMemo(url: string, memo: PageMemo): Promise<void> {
+    const memos = await this.getPageMemos(url);
+    memos.push(memo);
+    const key = `${this.PAGE_MEMO_PREFIX}${url}`;
+    await browser.storage.local.set({ [key]: memos });
+  }
+
+  public static async getPageMemos(url: string): Promise<PageMemo[]> {
+    const key = `${this.PAGE_MEMO_PREFIX}${url}`;
+    const result = await browser.storage.local.get(key);
+    return (result[key] as PageMemo[]) || [];
+  }
+
+  public static async deletePageMemo(url: string, id: string): Promise<void> {
+    const memos = await this.getPageMemos(url);
+    const filtered = memos.filter((m) => m.id !== id);
+    const key = `${this.PAGE_MEMO_PREFIX}${url}`;
+    await browser.storage.local.set({ [key]: filtered });
   }
 }

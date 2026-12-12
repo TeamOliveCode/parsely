@@ -1,7 +1,16 @@
 import { ReaderUI } from '../components/reader/reader-ui';
 import { SourceHighlighter } from '../components/reader/source-highlighter';
+import { PageMemoUI } from '../components/page-memo/page-memo-ui';
 import { ArticleExtractor } from '../core/extraction/article-extractor';
 import { Serializer } from '../core/extraction/serializer';
+import { SectionGrouper } from '../core/extraction/section-grouper';
+import { htmlToPlainText } from '../core/extraction/html-utils';
+import {
+  findPageByPosition,
+  findPageIndex,
+  locatePage,
+  pageAnchor,
+} from '../core/navigation/page-locator';
 import { TextSplitter } from '../core/extraction/text-splitter';
 import { ReaderState } from '../core/state/reader-state';
 import { KeyboardController } from '../core/navigation/keyboard-controller';
@@ -9,7 +18,16 @@ import { ScrollController } from '../core/navigation/scroll-controller';
 import { ProgressStorage } from '../features/storage/progress-storage';
 import { AnalyticsTracker } from '../features/analytics/tracker';
 import { EmailCollector } from '../features/subscription/email-collector';
-import type { Bookmark } from '../types';
+import type { Bookmark, Memo, PageMemo, PageUnit } from '../types';
+
+/** Split article HTML into reader pages for the chosen page unit. */
+function splitArticle(html: string, unit: PageUnit, pageCapacity?: number): string[] {
+  if (unit === 'section') {
+    const pages = SectionGrouper.group(html, pageCapacity);
+    if (pages.length > 0) return pages;
+  }
+  return Serializer.serialize(html);
+}
 
 // Helper to safely execute storage operations that may fail if extension context is invalidated
 async function safeStorageOp<T>(operation: () => Promise<T>, fallback: T): Promise<T> {
@@ -37,6 +55,38 @@ export default defineContentScript({
     let reader: ReaderUI | null = null;
     let highlighter: SourceHighlighter | null = null;
     let unsubscribe: (() => void) | null = null;
+    let pageMemoUI: PageMemoUI | null = null;
+
+    async function initPageMemo() {
+      try {
+        const prefs = await ProgressStorage.getPreferences();
+        if (prefs.pageMemosEnabled) {
+          pageMemoUI = new PageMemoUI();
+          pageMemoUI.mount();
+          pageMemoUI.onSave(async (selectedText: string, note: string) => {
+            const memo: PageMemo = {
+              id: crypto.randomUUID(),
+              selectedText,
+              note,
+              createdAt: Date.now(),
+            };
+            await ProgressStorage.savePageMemo(window.location.href, memo);
+            await ProgressStorage.upsertArticleEntry({
+              url: window.location.href,
+              title: document.title,
+              siteName: window.location.hostname,
+              lastActivityAt: Date.now(),
+            });
+            await ProgressStorage.refreshArticleEntryCounts(window.location.href);
+          });
+        }
+      } catch {
+        // Extension context invalidated
+      }
+    }
+
+    // Initialize page memos on load
+    initPageMemo();
 
     browser.runtime.onMessage.addListener(async (message) => {
       if (message.type === 'TOGGLE_READER') {
@@ -46,7 +96,12 @@ export default defineContentScript({
           highlighter = null;
           reader.unmount();
           reader = null;
+          // Re-initialize page memos when reader closes
+          initPageMemo();
         } else {
+          // Unmount page memos when reader opens
+          pageMemoUI?.unmount();
+          pageMemoUI = null;
           reader = new ReaderUI();
           highlighter = new SourceHighlighter();
 
@@ -60,25 +115,61 @@ export default defineContentScript({
             const currentUrl = window.location.href;
             const articleTitle = article.title;
             const savedIndex = await ProgressStorage.getProgress(currentUrl);
+            const savedAnchor = await safeStorageOp(
+              () => ProgressStorage.getProgressAnchor(currentUrl),
+              null
+            );
             const prefs = await ProgressStorage.getPreferences();
 
             // We use article.content (HTML) instead of textContent because textContent
             // strips <br> tags and merges lines, causing "mashed" paragraphs.
-            // Our Serializer now handles layout-aware text extraction from the HTML.
-            const paragraphs = Serializer.serialize(article.content);
+            // Apply saved preferences first: section pages are sized to fit the
+            // reading area, which depends on font size and width
+            reader.applyPreferences(
+              prefs.fontFamily,
+              prefs.opacityLevel,
+              prefs.fontSize,
+              prefs.paragraphCount,
+              prefs.paragraphSpacing
+            );
+            reader.setContentWidth(prefs.contentWidth);
+            reader.setPageUnit(prefs.pageUnit);
+            let pageUnit = prefs.pageUnit;
+
+            // Reassigned when the page unit or page size changes while reading.
+            let paragraphs = splitArticle(article.content, pageUnit, reader.getPageCapacity());
 
             // Map paragraphs to source DOM elements for highlighting
             highlighter.mapParagraphs(paragraphs);
+
+            // Update article index
+            await safeStorageOp(
+              () =>
+                ProgressStorage.upsertArticleEntry({
+                  url: currentUrl,
+                  title: articleTitle,
+                  siteName: article.siteName,
+                  totalParagraphs: paragraphs.length,
+                  lastActivityAt: Date.now(),
+                }),
+              undefined
+            );
 
             // Determine starting position:
             // 1. If user has text selected, start from that paragraph
             // 2. If saved progress exists, use that
             // 3. Otherwise, start from beginning
             let startingIndex = savedIndex ?? 0;
+            // The saved index may point elsewhere if pages were split differently then
+            if (savedIndex !== null && savedAnchor) {
+              startingIndex = findPageIndex(paragraphs, savedAnchor, savedIndex) ?? savedIndex;
+            }
             const selection = window.getSelection();
             const selectedText = selection?.toString().trim();
             if (selectedText && selectedText.length > 0) {
-              const selectionIndex = highlighter.findParagraphBySelection(selectedText);
+              const selectionIndex =
+                highlighter.findParagraphBySelection(selectedText) ??
+                findPageIndex(paragraphs, selectedText);
               if (selectionIndex !== null) {
                 startingIndex = selectionIndex;
               }
@@ -92,15 +183,6 @@ export default defineContentScript({
             reader.setScrollController(scrollController);
             reader.setParagraphs(articleTitle, paragraphs);
 
-            // Apply saved preferences
-            reader.applyPreferences(
-              prefs.fontFamily,
-              prefs.opacityLevel,
-              prefs.fontSize,
-              prefs.paragraphCount,
-              prefs.paragraphSpacing
-            );
-
             // Track daily/weekly active user and reader open
             AnalyticsTracker.trackActivity();
             AnalyticsTracker.trackOpen(currentUrl, articleTitle, paragraphs.length);
@@ -109,10 +191,23 @@ export default defineContentScript({
             reader.updateMinimap(startingIndex);
             highlighter.highlight(startingIndex);
 
+            // Memos and bookmarks are stored with the page index they were made on and
+            // the start of that page's text. The same article splits into different
+            // pages (page unit, width, font size), so their page is found by text.
+            const memoPage = (memo: Memo) =>
+              locatePage(paragraphs, memo.anchor || '', memo.paragraphIndex);
+            const bookmarkPage = (bookmark: Bookmark) =>
+              locatePage(paragraphs, bookmark.paragraphPreview, bookmark.paragraphIndex);
+            const getMemos = () => safeStorageOp(() => ProgressStorage.getMemos(currentUrl), []);
+            const getOwnBookmarks = async () =>
+              (await safeStorageOp(() => ProgressStorage.getBookmarks(), [])).filter(
+                (b) => b.url === currentUrl
+              );
+
             // Helper to update paragraph state (memo + bookmark)
             const updateParagraphState = async (index: number, text: string) => {
-              const memo = await ProgressStorage.getMemo(currentUrl, index);
-              const isBookmarked = await ProgressStorage.isBookmarked(currentUrl, index);
+              const memo = (await getMemos()).find((m) => memoPage(m) === index);
+              const isBookmarked = (await getOwnBookmarks()).some((b) => bookmarkPage(b) === index);
               reader?.setCurrentParagraphState(index, text, memo?.text || '', isBookmarked);
             };
 
@@ -126,25 +221,46 @@ export default defineContentScript({
                 () => ProgressStorage.getHighlightNotes(currentUrl),
                 []
               );
-              reader?.updateBookmarksList(bookmarks, currentUrl);
+              // Show this article's bookmarks at their current page numbers
+              const shown = bookmarks.map((b) => {
+                if (b.url !== currentUrl) return b;
+                const page = bookmarkPage(b);
+                return page >= 0 ? { ...b, paragraphIndex: page } : b;
+              });
+              reader?.updateBookmarksList(shown, currentUrl);
               reader?.updateNotesList(notes);
             };
 
             // Setup memo callback
             reader.onMemoSave(async (paragraphIndex, text) => {
-              await ProgressStorage.saveMemo(currentUrl, paragraphIndex, text);
+              const memos = (await getMemos()).filter((m) => memoPage(m) !== paragraphIndex);
+              if (text.trim()) {
+                memos.push({
+                  paragraphIndex,
+                  text,
+                  createdAt: Date.now(),
+                  anchor: pageAnchor(paragraphs[paragraphIndex] || ''),
+                });
+              }
+              await safeStorageOp(() => ProgressStorage.setMemos(currentUrl, memos), undefined);
+              await safeStorageOp(
+                () => ProgressStorage.refreshArticleEntryCounts(currentUrl),
+                undefined
+              );
               AnalyticsTracker.trackFeature('memo');
             });
 
             // Setup bookmark callback
             reader.onBookmarkToggle(async (paragraphIndex, paragraphText) => {
-              const isBookmarked = await safeStorageOp(
-                () => ProgressStorage.isBookmarked(currentUrl, paragraphIndex),
-                false
-              );
-              if (isBookmarked) {
+              const own = await getOwnBookmarks();
+              const onThisPage = own.filter((b) => bookmarkPage(b) === paragraphIndex);
+              if (onThisPage.length > 0) {
                 await safeStorageOp(
-                  () => ProgressStorage.removeBookmark(currentUrl, paragraphIndex),
+                  () =>
+                    ProgressStorage.setBookmarksForUrl(
+                      currentUrl,
+                      own.filter((b) => !onThisPage.includes(b))
+                    ),
                   undefined
                 );
                 reader?.setBookmarkState(false);
@@ -153,15 +269,41 @@ export default defineContentScript({
                   url: currentUrl,
                   title: articleTitle,
                   paragraphIndex,
-                  paragraphPreview: paragraphText.slice(0, 100),
+                  paragraphPreview: htmlToPlainText(paragraphText).slice(0, 100),
                   createdAt: Date.now(),
                 };
-                await safeStorageOp(() => ProgressStorage.addBookmark(bookmark), undefined);
+                await safeStorageOp(
+                  () => ProgressStorage.setBookmarksForUrl(currentUrl, [...own, bookmark]),
+                  undefined
+                );
                 reader?.setBookmarkState(true);
                 AnalyticsTracker.trackFeature('bookmark');
               }
-              // Refresh bookmarks list
+              // Refresh bookmarks list and article index
               await refreshLists();
+              await safeStorageOp(
+                () => ProgressStorage.refreshArticleEntryCounts(currentUrl),
+                undefined
+              );
+            });
+
+            // Delete from the Library list: exactly that bookmark, wherever it points
+            reader.onBookmarkDelete(async (bookmark) => {
+              const own = await getOwnBookmarks();
+              await safeStorageOp(
+                () =>
+                  ProgressStorage.setBookmarksForUrl(
+                    currentUrl,
+                    own.filter((b) => b.createdAt !== bookmark.createdAt)
+                  ),
+                undefined
+              );
+              await refreshLists();
+              await updateParagraphState(state.getCurrentIndex(), state.getCurrentText());
+              await safeStorageOp(
+                () => ProgressStorage.refreshArticleEntryCounts(currentUrl),
+                undefined
+              );
             });
 
             // Setup font change callback
@@ -177,6 +319,7 @@ export default defineContentScript({
 
             // Setup font size change callback
             reader.onFontSizeChange(async (fontSize) => {
+              resplitSoon();
               await ProgressStorage.savePreferences({ fontSize });
             });
 
@@ -207,14 +350,81 @@ export default defineContentScript({
                   ProgressStorage.saveHighlightNote(currentUrl, paragraphIndex, selectedText, note),
                 undefined
               );
-              // Refresh notes list
+              // Refresh notes list and article index
               await refreshLists();
+              await safeStorageOp(
+                () => ProgressStorage.refreshArticleEntryCounts(currentUrl),
+                undefined
+              );
               AnalyticsTracker.trackFeature('highlight_note');
             });
 
-            // Setup go to paragraph callback
-            reader.onGoToParagraph((index) => {
-              state.goTo(index);
+            // Setup go to paragraph callback. The hint (bookmark preview / noted text)
+            // finds the right page if the article was split differently when it was saved.
+            reader.onGoToParagraph((index, hintText) => {
+              const target = hintText ? findPageIndex(paragraphs, hintText, index) : null;
+              state.goTo(target ?? index);
+            });
+
+            // Re-split the article when the page unit changes, staying on the same passage
+            // Re-split the article, staying on the same passage
+            const resplit = async () => {
+              if (!reader) return;
+              const nextPages = splitArticle(article.content, pageUnit, reader.getPageCapacity());
+              if (nextPages.length === 0) return;
+              // By text; pages with little text (images, short headings) by position
+              const nextIndex =
+                findPageIndex(nextPages, state.getCurrentText()) ??
+                findPageByPosition(paragraphs, state.getCurrentIndex(), nextPages);
+              const unchanged =
+                nextPages.length === paragraphs.length &&
+                nextPages.every((page, i) => page === paragraphs[i]);
+              if (unchanged) return;
+
+              paragraphs = nextPages;
+              highlighter?.mapParagraphs(paragraphs);
+              reader.setParagraphs(articleTitle, paragraphs);
+              state.setParagraphs(paragraphs, nextIndex, true);
+              await refreshLists();
+              await safeStorageOp(
+                () =>
+                  ProgressStorage.upsertArticleEntry({
+                    url: currentUrl,
+                    title: articleTitle,
+                    siteName: article.siteName,
+                    totalParagraphs: paragraphs.length,
+                    lastActivityAt: Date.now(),
+                  }),
+                undefined
+              );
+            };
+
+            reader.onPageUnitChange(async (unit) => {
+              pageUnit = unit;
+              await resplit();
+              await safeStorageOp(
+                () => ProgressStorage.savePreferences({ pageUnit: unit }),
+                undefined
+              );
+              AnalyticsTracker.trackFeature(`page_unit_${unit}`);
+            });
+
+            // Section pages hold as much as fits: re-pack when the page size changes
+            let resplitTimer: ReturnType<typeof setTimeout> | null = null;
+            const resplitSoon = () => {
+              if (pageUnit !== 'section') return;
+              if (resplitTimer) clearTimeout(resplitTimer);
+              resplitTimer = setTimeout(() => resplit(), 400);
+            };
+            // A resized window changes how much fits on a page too
+            window.addEventListener('resize', resplitSoon);
+
+            reader.onContentWidthChange(async (contentWidth) => {
+              resplitSoon();
+              await safeStorageOp(
+                () => ProgressStorage.savePreferences({ contentWidth }),
+                undefined
+              );
             });
 
             // Initial load of bookmarks and notes
@@ -235,36 +445,51 @@ export default defineContentScript({
             }
 
             // Link state to UI and Storage
-            unsubscribe = state.subscribe(async (index, text, remaining, isCompleted) => {
-              if (isCompleted) {
-                const stats = state.getSessionStats();
-                reader?.showCompletion(stats);
-                highlighter?.hide();
-                // Track session completion
-                AnalyticsTracker.trackSession(
-                  currentUrl,
-                  Math.round(stats.timeSpentMs / 1000),
-                  stats.paragraphsRead,
-                  paragraphs.length
+            const stopStateUpdates = state.subscribe(
+              async (index, text, remaining, isCompleted) => {
+                if (isCompleted) {
+                  const stats = state.getSessionStats();
+                  reader?.showCompletion(stats);
+                  highlighter?.hide();
+                  // Track session completion
+                  AnalyticsTracker.trackSession(
+                    currentUrl,
+                    Math.round(stats.timeSpentMs / 1000),
+                    stats.paragraphsRead,
+                    paragraphs.length
+                  );
+                  // Show subscription prompt after completion (with delay)
+                  setTimeout(() => {
+                    reader?.openSubscribeModal();
+                  }, 2000);
+                } else {
+                  const prevText = state.getPreviousText();
+                  const nextText = state.getNextText();
+                  const prev2Text = state.getPrev2Text();
+                  const next2Text = state.getNext2Text();
+                  reader?.updateParagraph(text, prevText, nextText, prev2Text, next2Text);
+                  reader?.setTimeLeft(remaining);
+                  reader?.updateMinimap(index);
+                  highlighter?.highlight(index);
+                  await updateParagraphState(index, text);
+                }
+                reader?.setProgressBar(index, state.getTotal(), isCompleted);
+                safeStorageOp(
+                  () =>
+                    ProgressStorage.saveProgress(
+                      currentUrl,
+                      index,
+                      pageAnchor(paragraphs[index] || '')
+                    ),
+                  undefined
                 );
-                // Show subscription prompt after completion (with delay)
-                setTimeout(() => {
-                  reader?.openSubscribeModal();
-                }, 2000);
-              } else {
-                const prevText = state.getPreviousText();
-                const nextText = state.getNextText();
-                const prev2Text = state.getPrev2Text();
-                const next2Text = state.getNext2Text();
-                reader?.updateParagraph(text, prevText, nextText, prev2Text, next2Text);
-                reader?.setTimeLeft(remaining);
-                reader?.updateMinimap(index);
-                highlighter?.highlight(index);
-                await updateParagraphState(index, text);
               }
-              reader?.setProgressBar(index, state.getTotal(), isCompleted);
-              ProgressStorage.saveProgress(currentUrl, index);
-            });
+            );
+            unsubscribe = () => {
+              stopStateUpdates();
+              if (resplitTimer) clearTimeout(resplitTimer);
+              window.removeEventListener('resize', resplitSoon);
+            };
           } else {
             reader.setError('Text not found');
             setTimeout(() => {
@@ -332,7 +557,10 @@ export default defineContentScript({
 
         // Fall back to TextSplitter if Serializer didn't work
         if (paragraphs.length === 0) {
-          paragraphs = TextSplitter.split(selectedText);
+          // Pages are rendered as HTML: escape the plain text
+          paragraphs = TextSplitter.split(selectedText).map((p) =>
+            p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+          );
         }
 
         if (paragraphs.length === 0) {
@@ -362,6 +590,11 @@ export default defineContentScript({
           prefs.paragraphCount,
           prefs.paragraphSpacing
         );
+
+        reader.setContentWidth(prefs.contentWidth);
+        reader.onContentWidthChange(async (contentWidth) => {
+          await ProgressStorage.savePreferences({ contentWidth });
+        });
 
         // Initialize
         reader.updateMinimap(0);
@@ -410,6 +643,20 @@ export default defineContentScript({
           reader?.unmount();
           reader = null;
         });
+      }
+
+      // Handle page memo toggle from context menu or settings
+      if (message.type === 'TOGGLE_PAGE_MEMOS') {
+        const prefs = await ProgressStorage.getPreferences();
+        const newEnabled = !prefs.pageMemosEnabled;
+        await ProgressStorage.savePreferences({ pageMemosEnabled: newEnabled });
+
+        if (newEnabled && !reader) {
+          await initPageMemo();
+        } else if (!newEnabled && pageMemoUI) {
+          pageMemoUI.unmount();
+          pageMemoUI = null;
+        }
       }
     });
   },

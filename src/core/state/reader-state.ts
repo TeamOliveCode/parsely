@@ -11,6 +11,8 @@ export class ReaderState {
   // Session stats
   private startTime: number = Date.now();
   private viewedIndices: Set<number> = new Set();
+  // Pages read before the article was re-split (see setParagraphs)
+  private viewedOffset: number = 0;
 
   constructor(paragraphs: string[] = [], initialIndex: number = 0) {
     this.paragraphs = paragraphs;
@@ -19,12 +21,22 @@ export class ReaderState {
     this.viewedIndices.add(this.currentIndex);
   }
 
-  public setParagraphs(paragraphs: string[], initialIndex: number = 0) {
+  /**
+   * Replace the pages. `keepSession` keeps the reading timer and the count of
+   * pages read, for when the same article is only split differently.
+   */
+  public setParagraphs(paragraphs: string[], initialIndex: number = 0, keepSession = false) {
+    const viewedBefore = this.viewedIndices.size;
     this.paragraphs = paragraphs;
     this.wordCounts = paragraphs.map((p) => this.countWords(p));
     this.currentIndex = Math.min(Math.max(0, initialIndex), Math.max(0, paragraphs.length - 1));
     this.isCompleted = false;
-    this.startTime = Date.now();
+    if (keepSession) {
+      this.viewedOffset += viewedBefore - 1;
+    } else {
+      this.startTime = Date.now();
+      this.viewedOffset = 0;
+    }
     this.viewedIndices = new Set([this.currentIndex]);
     this.notify();
   }
@@ -121,7 +133,7 @@ export class ReaderState {
   public getSessionStats() {
     return {
       timeSpentMs: Date.now() - this.startTime,
-      paragraphsRead: this.viewedIndices.size,
+      paragraphsRead: this.viewedIndices.size + this.viewedOffset,
       totalParagraphs: this.paragraphs.length,
     };
   }
@@ -139,7 +151,9 @@ export class ReaderState {
 
   private countWords(text: string): number {
     if (!text) return 0;
-    return text.trim().split(/\s+/).length;
+    // Pages may hold markup (links, lists, images): count only the words
+    const words = text.replace(/<[^>]*>/g, ' ').trim();
+    return words ? words.split(/\s+/).length : 0;
   }
 
   private notify() {

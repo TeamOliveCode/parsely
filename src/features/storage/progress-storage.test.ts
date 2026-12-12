@@ -16,6 +16,10 @@ const mockBrowser = {
         Object.assign(mockStorage, data);
         return Promise.resolve();
       }),
+      remove: vi.fn((key: string) => {
+        delete mockStorage[key];
+        return Promise.resolve();
+      }),
     },
   },
 };
@@ -332,6 +336,34 @@ describe('ProgressStorage', () => {
 
         expect(await ProgressStorage.shouldShowSubscriptionPrompt()).toBe(true);
       });
+    });
+  });
+
+  describe('progress anchors and per-article replacement', () => {
+    it('stores the anchor with the index and drops it for pages without text', async () => {
+      await ProgressStorage.saveProgress('https://a.com', 3, 'start of page three');
+      expect(await ProgressStorage.getProgressAnchor('https://a.com')).toBe('start of page three');
+      await ProgressStorage.saveProgress('https://a.com', 4, '');
+      expect(await ProgressStorage.getProgress('https://a.com')).toBe(4);
+      expect(await ProgressStorage.getProgressAnchor('https://a.com')).toBeNull();
+    });
+
+    it("replaces one article's bookmarks without touching others", async () => {
+      const bm = (url: string, i: number) => ({
+        url,
+        title: 't',
+        paragraphIndex: i,
+        paragraphPreview: 'p',
+        createdAt: i,
+      });
+      await ProgressStorage.addBookmark(bm('https://a.com', 1));
+      await ProgressStorage.addBookmark(bm('https://b.com', 2));
+      await ProgressStorage.setBookmarksForUrl('https://a.com', [bm('https://a.com', 5)]);
+      const all = await ProgressStorage.getBookmarks();
+      expect(all.map((b) => `${b.url}#${b.paragraphIndex}`).sort()).toEqual([
+        'https://a.com#5',
+        'https://b.com#2',
+      ]);
     });
   });
 });

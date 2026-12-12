@@ -19,6 +19,13 @@ function isPdfUrl(url: string): boolean {
   }
 }
 
+// Open Parsely Dashboard
+function openDashboard() {
+  const extUrl = browser.runtime.getURL('');
+  const dashboardUrl = `${extUrl}dashboard.html`;
+  browser.tabs.create({ url: dashboardUrl });
+}
+
 // Open PDF in Parsely PDF Reader
 function openPdfReader(pdfUrl: string) {
   // Get extension base URL and construct PDF reader URL
@@ -110,11 +117,41 @@ export default defineBackground(() => {
     targetUrlPatterns: ['*://*/*.pdf', '*://*/*.pdf?*', '*://arxiv.org/pdf/*'],
   });
 
+  // Create context menu for dashboard
+  browser.contextMenus.create({
+    id: 'open-dashboard',
+    title: 'Open Parsely Dashboard',
+    contexts: ['action'],
+  });
+
+  // Create context menu for page memos toggle
+  browser.contextMenus.create({
+    id: 'toggle-page-memos',
+    title: 'Toggle Page Memos',
+    contexts: ['action'],
+  });
+
   // Handle context menu click
   browser.contextMenus.onClicked.addListener(async (info, tab) => {
     // Handle PDF link click
     if (info.menuItemId === 'read-pdf-link' && info.linkUrl) {
       openPdfReader(info.linkUrl);
+      return;
+    }
+
+    // Handle dashboard open
+    if (info.menuItemId === 'open-dashboard') {
+      openDashboard();
+      return;
+    }
+
+    // Handle page memos toggle
+    if (info.menuItemId === 'toggle-page-memos' && tab?.id) {
+      try {
+        await browser.tabs.sendMessage(tab.id, { type: 'TOGGLE_PAGE_MEMOS' });
+      } catch {
+        // Content script not loaded
+      }
       return;
     }
 
@@ -139,7 +176,7 @@ export default defineBackground(() => {
   });
 
   // Handle messages from content scripts
-  browser.runtime.onMessage.addListener((message) => {
+  browser.runtime.onMessage.addListener(async (message) => {
     if (message.type === 'OPEN_SHORTCUTS_PAGE') {
       const userAgent = navigator.userAgent;
       const isFirefox = userAgent.includes('Firefox');
@@ -161,6 +198,24 @@ export default defineBackground(() => {
     // Handle PDF reader request
     if (message.type === 'OPEN_PDF_READER' && message.url) {
       openPdfReader(message.url);
+    }
+
+    // Handle dashboard open request
+    if (message.type === 'OPEN_DASHBOARD') {
+      openDashboard();
+    }
+
+    // Handle page memo toggle from settings
+    if (message.type === 'TOGGLE_PAGE_MEMOS_FROM_SETTINGS') {
+      // Forward to active tab's content script
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id) {
+        try {
+          await browser.tabs.sendMessage(tab.id, { type: 'TOGGLE_PAGE_MEMOS' });
+        } catch {
+          // Content script not loaded
+        }
+      }
     }
   });
 

@@ -1,9 +1,13 @@
+import { parseHtmlInert, textWeight } from './html-utils';
+import { ImageResolver } from './image-resolver';
+
 export class Serializer {
   // Minimum characters for a paragraph to be considered valid
   private static readonly MIN_PARAGRAPH_LENGTH = 20;
   // Target length for paragraphs (will try to merge short segments)
   private static readonly TARGET_PARAGRAPH_LENGTH = 150;
-  // Maximum length before forcing a split
+  // Maximum visual width (textWeight: CJK counts double) before forcing a split.
+  // ~600 Latin or ~300 Korean characters: about 10 lines at the default size.
   private static readonly MAX_PARAGRAPH_LENGTH = 600;
   // Unique marker for paragraph breaks (using uncommon Unicode private use area)
   private static readonly PARA_MARKER = '\uE000\uE001\uE000';
@@ -17,6 +21,9 @@ export class Serializer {
   private static readonly LINK_START_MARKER = '\uE005';
   private static readonly LINK_END_MARKER = '\uE006';
   private static readonly LINK_HREF_SEPARATOR = '\uE007';
+  // Marker for images: IMAGE_MARKER src SEP alt SEP caption IMAGE_MARKER (parts URI-encoded)
+  private static readonly IMAGE_MARKER = '\uE008';
+  private static readonly IMAGE_SEPARATOR = '\uE009';
 
   public static serialize(html: string): string[] {
     if (!html) return [];
@@ -24,8 +31,8 @@ export class Serializer {
     // Preprocess HTML to normalize paragraph breaks and preserve links
     const normalizedHtml = this.preprocessHtml(html);
 
-    const temp = document.createElement('div');
-    temp.innerHTML = normalizedHtml;
+    // Parsed in an inert document: article images are not fetched here
+    const temp = parseHtmlInert(normalizedHtml);
 
     // Extract text while preserving link markers
     const text = this.extractTextWithLinks(temp);
@@ -53,12 +60,24 @@ export class Serializer {
 
     const processNode = (node: Node): void => {
       if (node.nodeType === Node.TEXT_NODE) {
-        result += node.textContent || '';
+        // Output is rendered as HTML: text like "List<T>" or "a < b" must stay text
+        result += this.escapeText(node.textContent || '');
       } else if (node.nodeType === Node.ELEMENT_NODE) {
         const el = node as HTMLElement;
         const tagName = el.tagName.toLowerCase();
 
-        if (tagName === 'a') {
+        if (tagName === 'img') {
+          result += this.imageToken(el, '');
+        } else if (tagName === 'figure' && el.querySelector('img')) {
+          // Figure: its image(s) with the caption, as one image paragraph
+          const caption = el.querySelector('figcaption')?.textContent || '';
+          el.querySelectorAll('img').forEach((img) => {
+            result += this.imageToken(img, caption);
+          });
+        } else if (tagName === 'a' && el.querySelector('img')) {
+          // Linked image: keep the image, drop the link wrapper
+          el.childNodes.forEach((child) => processNode(child));
+        } else if (tagName === 'a') {
           const href = el.getAttribute('href');
           if (href && this.isValidLinkHref(href)) {
             // Convert relative URLs to absolute
@@ -82,6 +101,44 @@ export class Serializer {
 
     element.childNodes.forEach((child) => processNode(child));
     return result;
+  }
+
+  /**
+   * Placeholder for an image, kept as its own paragraph until rendering.
+   * Parts are fully percent-encoded so later text clean-up can't alter them.
+   */
+  private static imageToken(img: Element, caption: string): string {
+    if (ImageResolver.isDecorative(img)) {
+      const alt = (img.getAttribute('alt') || '').trim();
+      return alt.length > 0 && alt.length <= 4 ? alt : '';
+    }
+    const src = ImageResolver.pickFromAttributes(img);
+    if (!src) return '';
+    const encode = (value: string) =>
+      encodeURIComponent(value.replace(/\s+/g, ' ').trim()).replace(
+        /[!'()*.~-]/g,
+        (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()
+      );
+    const parts = [src, img.getAttribute('alt') || '', caption].map(encode);
+    return `${this.PARA_MARKER}${this.IMAGE_MARKER}${parts.join(this.IMAGE_SEPARATOR)}${this.IMAGE_MARKER}${this.PARA_MARKER}`;
+  }
+
+  private static isImage(text: string): boolean {
+    return text.startsWith(this.IMAGE_MARKER) && text.endsWith(this.IMAGE_MARKER);
+  }
+
+  private static renderImage(text: string): string {
+    const [src = '', alt = '', caption = ''] = text
+      .slice(this.IMAGE_MARKER.length, -this.IMAGE_MARKER.length)
+      .split(this.IMAGE_SEPARATOR)
+      .map((part) => {
+        try {
+          return decodeURIComponent(part);
+        } catch {
+          return '';
+        }
+      });
+    return ImageResolver.renderFigure(src, alt, caption);
   }
 
   /**
@@ -138,19 +195,17 @@ export class Serializer {
 
     return text.replace(pattern, (_, href, linkText) => {
       // Escape HTML in href and linkText to prevent XSS
-      const safeHref = this.escapeHtml(href);
-      const safeLinkText = this.escapeHtml(linkText);
-      return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${safeLinkText}</a>`;
+      // linkText was escaped when extracted; href comes raw from the attribute
+      const safeHref = this.escapeText(href).replace(/"/g, '&quot;');
+      return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${linkText}</a>`;
     });
   }
 
   /**
    * Escape HTML special characters
    */
-  private static escapeHtml(text: string): string {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+  private static escapeText(text: string): string {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
   /**
@@ -376,8 +431,7 @@ export class Serializer {
    */
   private static preprocessHtml(html: string): string {
     // First, process ordered lists using DOM to get correct numbering
-    const temp = document.createElement('div');
-    temp.innerHTML = html;
+    const temp = parseHtmlInert(html);
     this.processOrderedLists(temp);
     let processed = temp.innerHTML;
 
@@ -567,6 +621,17 @@ export class Serializer {
     for (let i = 0; i < paragraphs.length; i++) {
       const para = paragraphs[i];
 
+      // Images are always a paragraph of their own
+      if (this.isImage(para)) {
+        if (buffer.trim()) {
+          result.push(buffer);
+          buffer = '';
+        }
+        const figure = this.renderImage(para);
+        if (figure) result.push(figure);
+        continue;
+      }
+
       // Headings should never be merged - flush buffer and add heading separately
       if (this.isHeading(para)) {
         // Flush any existing buffer first
@@ -643,7 +708,7 @@ export class Serializer {
       // Check if buffer is complete (ends with punctuation, is long enough, etc.)
       if (this.isCompleteParagraph(buffer)) {
         // Handle very long paragraphs by splitting at sentence boundaries
-        if (buffer.length > this.MAX_PARAGRAPH_LENGTH) {
+        if (textWeight(buffer) > this.MAX_PARAGRAPH_LENGTH) {
           result.push(...this.splitLongParagraph(buffer));
         } else {
           result.push(buffer);
@@ -654,7 +719,7 @@ export class Serializer {
 
     // Don't forget remaining buffer
     if (buffer.trim()) {
-      if (buffer.length > this.MAX_PARAGRAPH_LENGTH) {
+      if (textWeight(buffer) > this.MAX_PARAGRAPH_LENGTH) {
         result.push(...this.splitLongParagraph(buffer));
       } else {
         result.push(buffer);
@@ -718,7 +783,10 @@ export class Serializer {
     // Split at sentence boundaries (. ! ?) followed by optional closing quotes/parens,
     // optional citation markers like [24], and then space and capital letter.
     // This handles Wikipedia-style citations: "word.[24] Next" or "word.[24][27] Next"
-    const sentencePattern = /([.!?]["'"»)\]]?)(\s*\[\d+\])*\s+(?=[A-Z])/g;
+    // A sentence ends at . ! ? followed by space and the start of a new sentence
+    // (capital letter, digit, Hangul, kana/CJK, opening quote), or at a CJK full stop.
+    const sentencePattern =
+      /([.!?]["'"»)\]]?)(\s*\[\d+\])*\s+(?=[A-Z0-9\u3131-\u318E\uAC00-\uD7A3\u3040-\u30FF\u4E00-\u9FFF"'“‘(])|[。！？]["'”’」』)]?/g;
     const sentences: string[] = [];
     let lastIndex = 0;
     let match;
@@ -741,7 +809,7 @@ export class Serializer {
     }
 
     // If no sentence boundaries found, try semicolon splitting for very long paragraphs
-    if (sentences.length <= 1 && text.length > this.MAX_PARAGRAPH_LENGTH) {
+    if (sentences.length <= 1 && textWeight(text) > this.MAX_PARAGRAPH_LENGTH) {
       return this.splitAtSemicolons(text);
     }
 
@@ -755,7 +823,7 @@ export class Serializer {
     for (const sentence of sentences) {
       if (buffer) {
         const combined = buffer + ' ' + sentence;
-        if (combined.length <= this.MAX_PARAGRAPH_LENGTH) {
+        if (textWeight(combined) <= this.MAX_PARAGRAPH_LENGTH) {
           buffer = combined;
         } else {
           result.push(buffer);
@@ -789,7 +857,7 @@ export class Serializer {
       const part = parts[i] + (i < parts.length - 1 ? ';' : '');
       if (buffer) {
         const combined = buffer + ' ' + part;
-        if (combined.length <= this.MAX_PARAGRAPH_LENGTH) {
+        if (textWeight(combined) <= this.MAX_PARAGRAPH_LENGTH) {
           buffer = combined;
         } else {
           result.push(buffer);

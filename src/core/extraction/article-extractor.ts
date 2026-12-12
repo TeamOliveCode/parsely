@@ -1,5 +1,6 @@
 import { Readability } from '@mozilla/readability';
 import type { ExtractedArticle } from '../../types';
+import { ImageResolver } from './image-resolver';
 
 export class ArticleExtractor {
   // Marker to preserve h1 tags through Readability processing
@@ -9,6 +10,10 @@ export class ArticleExtractor {
   public static extract(doc: Document): ExtractedArticle | null {
     // Clone the document to avoid side-effects on the original page
     const docClone = doc.cloneNode(true) as Document;
+
+    // Use the URLs the page actually loaded (lazy-loaded images, srcset), and drop
+    // icons/pixels. Runs first, while both documents list images in the same order.
+    ImageResolver.resolveInClone(doc, docClone);
 
     // Preserve h1 tags by converting them to marked divs before Readability
     this.preserveH1Tags(docClone);

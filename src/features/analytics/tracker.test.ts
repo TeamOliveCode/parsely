@@ -86,9 +86,7 @@ describe('AnalyticsTracker', () => {
     });
 
     it('should handle invalid URLs gracefully', async () => {
-      await expect(
-        AnalyticsTracker.trackOpen('not-a-valid-url', 'Test', 1)
-      ).resolves.not.toThrow();
+      await expect(AnalyticsTracker.trackOpen('not-a-valid-url', 'Test', 1)).resolves.not.toThrow();
     });
   });
 

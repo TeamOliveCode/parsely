@@ -2,7 +2,7 @@
   "name": "parsely",
   "description": "Read articles one paragraph at a time with focused, distraction-free reading.",
   "license": "MIT",
-  "version": "0.1.13",
+  "version": "0.2.0",
   "type": "module",
   "packageManager": "pnpm@12.18.0",
   "scripts": {
@@ -45,6 +45,6 @@
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
-    "pdfjs-dist": "^5.4.530"
+    "pdfjs-dist": "5.4.530"
   }
 }

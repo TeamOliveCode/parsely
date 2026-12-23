@@ -7,7 +7,7 @@ Thank you for your interest in contributing to Parsely!
 ### Prerequisites
 
 - Node.js 18+
-- npm
+- pnpm 12 or later
 
 ### Setup
 
@@ -17,10 +17,10 @@ git clone https://github.com/TeamOliveCode/parsely.git
 cd parsely
 
 # Install dependencies
-npm install
+pnpm install
 
 # Start development server
-npm run dev
+pnpm dev
 ```
 
 ### Loading the Extension
@@ -35,14 +35,14 @@ npm run dev
 ### Available Scripts
 
 ```bash
-npm run dev          # Start dev server (Chrome)
-npm run dev:firefox  # Start dev server (Firefox)
-npm run build        # Production build
-npm run test         # Run tests in watch mode
-npm run test:run     # Run tests once
-npm run lint         # Check for lint errors
-npm run lint:fix     # Auto-fix lint errors
-npm run format       # Format code with Prettier
+pnpm dev          # Start dev server (Chrome)
+pnpm dev:firefox  # Start dev server (Firefox)
+pnpm build        # Production build
+pnpm test         # Run tests in watch mode
+pnpm test:run     # Run tests once
+pnpm lint         # Check for lint errors
+pnpm lint:fix     # Auto-fix lint errors
+pnpm format       # Format code with Prettier
 ```
 
 ### Project Structure
@@ -68,14 +68,14 @@ src/
 ### Code Style
 
 - We use ESLint and Prettier for code formatting
-- Run `npm run lint` before committing
-- Run `npm run format` to auto-format code
+- Run `pnpm lint` before committing
+- Run `pnpm format` to auto-format code
 
 ### Testing
 
 - Tests are written with Vitest
-- Run `npm run test:run` to execute all tests
-- Run `npm run test:coverage` for coverage report
+- Run `pnpm test:run` to execute all tests
+- Run `pnpm test:coverage` for coverage report
 
 ## Making Changes
 
@@ -84,8 +84,8 @@ src/
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
 3. Make your changes
-4. Run tests (`npm run test:run`)
-5. Run lint (`npm run lint`)
+4. Run tests (`pnpm test:run`)
+5. Run lint (`pnpm lint`)
 6. Commit your changes
 7. Push to your fork
 8. Open a Pull Request

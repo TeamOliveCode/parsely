@@ -13,8 +13,8 @@ Brief description of changes.
 
 ## Testing
 - [ ] I have tested these changes locally
-- [ ] I have run `npm run lint`
-- [ ] I have run `npm run test:run`
+- [ ] I have run `pnpm lint`
+- [ ] I have run `pnpm test:run`
 
 ## Screenshots (if applicable)
 

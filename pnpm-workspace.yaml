@@ -1,0 +1,4 @@
+# Dependencies that may run an install script
+allowBuilds:
+  esbuild: true
+  spawn-sync: false # only a fallback for Node before 0.12

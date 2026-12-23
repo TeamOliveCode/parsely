@@ -41,43 +41,43 @@ Read articles one paragraph at a time with focused, distraction-free reading.
 ### Prerequisites
 
 - Node.js 18+
-- npm or pnpm
+- pnpm 12 or later
 
 ### Setup
 
 ```bash
 # Install dependencies
-npm install
+pnpm install
 
 # Start development server (Chrome)
-npm run dev
+pnpm dev
 
 # Start development server (Firefox)
-npm run dev:firefox
+pnpm dev:firefox
 ```
 
 ### Build
 
 ```bash
 # Build for Chrome
-npm run build
+pnpm build
 
 # Build for Firefox
-npm run build:firefox
+pnpm build:firefox
 
 # Create zip for store submission
-npm run zip
-npm run zip:firefox
+pnpm zip
+pnpm zip:firefox
 ```
 
 ### Testing
 
 ```bash
 # Run tests
-npm test
+pnpm test
 
 # Run tests with coverage
-npm run test:coverage
+pnpm test:coverage
 ```
 
 ## Project Structure

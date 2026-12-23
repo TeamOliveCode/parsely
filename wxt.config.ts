@@ -1,8 +1,23 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'wxt';
+
+const PDF_WORKER = 'pdf.worker.min.mjs';
 
 // See https://wxt.dev/api/config.html
 export default defineConfig({
   srcDir: 'src',
+  hooks: {
+    // Taken from the installed package: pdf.js refuses a worker of another version
+    'build:publicAssets': (_, files) => {
+      files.push({
+        absoluteSrc: fileURLToPath(import.meta.resolve(`pdfjs-dist/build/${PDF_WORKER}`)),
+        relativeDest: PDF_WORKER,
+      });
+    },
+    'prepare:publicPaths': (_, paths) => {
+      paths.push(PDF_WORKER);
+    },
+  },
   zip: {
     excludeSources: [
       '.output/**',

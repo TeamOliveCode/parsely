@@ -4,6 +4,7 @@
   "license": "MIT",
   "version": "0.1.13",
   "type": "module",
+  "packageManager": "pnpm@12.18.0",
   "scripts": {
     "dev": "wxt",
     "dev:firefox": "wxt -b firefox",

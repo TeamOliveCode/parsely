@@ -105,3 +105,31 @@ describe('ImageResolver.isDecorative with live images', () => {
     ).toBe(true);
   });
 });
+
+describe('ImageResolver.resolveInClone lazy previews', () => {
+  const BLURRED = 'https://postfiles.example.com/a.jpg?type=w80_blur';
+  const REAL = 'https://postfiles.example.com/a.jpg?type=w773';
+
+  const resolve = (naturalWidth: number, lazySrc: string) => {
+    const live = document.implementation.createHTMLDocument('');
+    live.body.innerHTML = `<img src="${BLURRED}" data-lazy-src="${lazySrc}">`;
+    const clone = live.cloneNode(true) as Document;
+    const loaded = { complete: true, currentSrc: BLURRED, naturalWidth, naturalHeight: 45 };
+    for (const [name, value] of Object.entries(loaded)) {
+      Object.defineProperty(live.querySelector('img')!, name, { value });
+    }
+    ImageResolver.resolveInClone(live, clone);
+    return clone.querySelector('img')?.getAttribute('src');
+  };
+
+  it('takes the real image while the page shows a blurred preview', () => {
+    expect(resolve(80, REAL)).toBe(REAL);
+    // Small enough to look like an icon
+    expect(resolve(40, REAL)).toBe(REAL);
+  });
+
+  it('keeps the loaded image if it is full size or there is no other', () => {
+    expect(resolve(800, REAL)).toBe(BLURRED);
+    expect(resolve(80, BLURRED)).toBe(BLURRED);
+  });
+});

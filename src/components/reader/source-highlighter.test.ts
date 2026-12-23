@@ -595,4 +595,38 @@ describe('SourceHighlighter', () => {
       expect(overlay?.style.opacity).toBe('0');
     });
   });
+
+  describe('in a frame', () => {
+    it('should map, draw and scroll in the document of the article', () => {
+      document.body.innerHTML = '<p>The page around the frame has its own text.</p>';
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      const doc = frame.contentDocument!;
+      doc.body.innerHTML = '<p>The first paragraph is in the frame.</p><p>So is the second.</p>';
+      const second = doc.querySelectorAll('p')[1];
+      second.getBoundingClientRect = () =>
+        ({ top: 2000, left: 0, width: 600, height: 20 }) as DOMRect;
+      frame.getBoundingClientRect = () => ({ top: 150 }) as DOMRect;
+      const frameScroll = vi.spyOn(frame.contentWindow!, 'scrollTo').mockReturnValue(undefined);
+      const pageScroll = vi.spyOn(window, 'scrollTo').mockReturnValue(undefined);
+
+      const framed = new SourceHighlighter(doc);
+      framed.mapParagraphs(['The first paragraph is in the frame.', 'So is the second.']);
+      framed.mount();
+      framed.highlight(1);
+
+      expect(document.getElementById('reader-source-highlight')).toBeNull();
+      expect(doc.getElementById('reader-source-highlight')?.style.opacity).toBe('1');
+      expect(frameScroll).toHaveBeenCalled();
+      // This frame shows all its content, so the page is what has to move
+      expect(pageScroll).toHaveBeenCalledWith({
+        top: 150 + 2010 - window.innerHeight / 2,
+        behavior: 'smooth',
+      });
+
+      framed.unmount();
+      expect(doc.getElementById('reader-source-highlight')).toBeNull();
+      vi.restoreAllMocks();
+    });
+  });
 });

@@ -1,4 +1,4 @@
-import { getInertDocument, isSafeImageSrc } from './html-utils';
+import { getInertDocument, isDiagramSrc, isSafeImageSrc, sanitizeReaderHtml } from './html-utils';
 
 /**
  * Finds the real URL of article images.
@@ -26,6 +26,9 @@ export class ImageResolver {
     'data-orig-file',
   ];
 
+  /** A loaded image narrower than this may be the blurred preview of a lazy-loaded one. */
+  private static readonly MAX_PREVIEW_WIDTH = 160;
+
   private static readonly LAZY_SRCSET_ATTRS = ['data-srcset', 'data-lazy-srcset', 'srcset'];
 
   /**
@@ -33,11 +36,12 @@ export class ImageResolver {
    * decorative images (icons, pixels) from the clone. Must run before the clone's
    * DOM is restructured, so both documents still list images in the same order.
    */
-  public static resolveInClone(live: Document, clone: Document): void {
+  public static resolveInClone(live: ParentNode & Node, clone: ParentNode & Node): void {
     const liveImages = Array.from(live.querySelectorAll('img'));
     const cloneImages = Array.from(clone.querySelectorAll('img'));
     const sameShape = liveImages.length === cloneImages.length;
     const baseUrl = live.baseURI;
+    const doc = clone.ownerDocument ?? (clone as Document);
 
     cloneImages.forEach((cloneImg, i) => {
       const liveImg = sameShape ? liveImages[i] : null;
@@ -46,7 +50,7 @@ export class ImageResolver {
         // Inline emoji images: keep their meaning as text
         const alt = (cloneImg.getAttribute('alt') || '').trim();
         if (alt && alt.length <= 4) {
-          cloneImg.replaceWith(clone.createTextNode(alt));
+          cloneImg.replaceWith(doc.createTextNode(alt));
         } else {
           cloneImg.remove();
         }
@@ -57,7 +61,7 @@ export class ImageResolver {
       // URL the browser actually loaded; otherwise whatever the attributes offer
       const src =
         this.pickLargestSrcset(cloneImg, baseUrl) ||
-        (liveImg && this.usableLiveSrc(liveImg)) ||
+        (liveImg && !this.isPreview(liveImg, cloneImg) && this.usableLiveSrc(liveImg)) ||
         this.pickFromAttributes(cloneImg, baseUrl);
       if (src) {
         cloneImg.setAttribute('src', src);
@@ -93,7 +97,9 @@ export class ImageResolver {
   public static isDecorative(img: Element, liveImg?: HTMLImageElement | null): boolean {
     const min = this.MIN_CONTENT_SIZE;
     // A lazy image still showing its 1x1 placeholder says nothing about its real size
-    const showingPlaceholder = liveImg ? this.isPlaceholder(liveImg.currentSrc || '') : false;
+    const showingPlaceholder = liveImg
+      ? this.isPlaceholder(liveImg.currentSrc || '') || this.isPreview(liveImg, img)
+      : false;
     if (liveImg && !showingPlaceholder && liveImg.complete && liveImg.naturalWidth > 0) {
       if (liveImg.naturalWidth <= min && liveImg.naturalHeight <= min) return true;
     }
@@ -108,6 +114,7 @@ export class ImageResolver {
   public static isPlaceholder(src: string): boolean {
     const value = src.trim();
     if (!value || value === 'about:blank' || value === '#') return true;
+    if (isDiagramSrc(value)) return false;
     if (value.startsWith('data:')) {
       // Tiny inline gifs/pngs and inline SVG boxes are placeholders; large data URIs are real
       return value.length < 300 || /^data:image\/svg/i.test(value);
@@ -117,8 +124,13 @@ export class ImageResolver {
     );
   }
 
+  /** Caption markup, for captions that say something plain text can't (a formula). */
+  public static captionHtml(caption: Element | null): string {
+    return caption?.querySelector('math') ? sanitizeReaderHtml(caption.innerHTML) : '';
+  }
+
   /** `<figure class="parsely-figure">` markup for one image. */
-  public static renderFigure(src: string, alt: string, caption: string): string {
+  public static renderFigure(src: string, alt: string, caption: string, captionHtml = ''): string {
     if (!isSafeImageSrc(src)) return '';
     const doc = getInertDocument();
     const figure = doc.createElement('figure');
@@ -129,10 +141,27 @@ export class ImageResolver {
     figure.appendChild(img);
     if (caption.trim()) {
       const figcaption = doc.createElement('figcaption');
-      figcaption.textContent = caption.trim();
+      if (captionHtml) figcaption.innerHTML = sanitizeReaderHtml(captionHtml);
+      else figcaption.textContent = caption.trim();
       figure.appendChild(figcaption);
     }
     return figure.outerHTML;
+  }
+
+  /**
+   * Whether the page is still showing a tiny, blurred version of a lazy-loaded image
+   * (Naver blog: 80px wide until the image scrolls into view).
+   */
+  private static isPreview(live: HTMLImageElement, img: Element): boolean {
+    if (!(live.naturalWidth > 0 && live.naturalWidth <= this.MAX_PREVIEW_WIDTH)) return false;
+    return this.LAZY_SRC_ATTRS.some((attr) => {
+      const value = img.getAttribute(attr);
+      return (
+        !!value &&
+        !this.isPlaceholder(value) &&
+        this.absolutize(value, live.baseURI) !== live.currentSrc
+      );
+    });
   }
 
   private static usableLiveSrc(img: HTMLImageElement): string | null {

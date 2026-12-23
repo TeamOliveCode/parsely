@@ -1,3 +1,5 @@
+import { cleanMath } from './mathml';
+
 /**
  * Shared HTML helpers for reader content.
  *
@@ -21,7 +23,7 @@ export function parseHtmlInert(html: string): HTMLElement {
   return container;
 }
 
-const BLOCK_END = /<\/(p|div|li|ul|ol|h[1-6]|blockquote|pre|figure|figcaption|tr|td|th)>/gi;
+const BLOCK_END = /<\/(p|div|li|ul|ol|h[1-6]|blockquote|pre|figure|figcaption|tr|td|th|dt|dd)>/gi;
 
 /** Visible text of an HTML fragment, whitespace collapsed. */
 export function htmlToPlainText(html: string): string {
@@ -88,6 +90,9 @@ const ALLOWED_TAGS = new Set([
   'tr',
   'th',
   'td',
+  'dl',
+  'dt',
+  'dd',
 ]);
 
 // Tags dropped together with their content.
@@ -101,7 +106,6 @@ const DROPPED_TAGS = new Set([
   'object',
   'embed',
   'svg',
-  'math',
   'canvas',
   'video',
   'audio',
@@ -117,7 +121,12 @@ const DROPPED_TAGS = new Set([
 ]);
 
 // Classes the reader's own markup uses; page classes are never kept.
-const ALLOWED_CLASSES = new Set(['parsely-figure', 'parsely-section-label', 'parsely-table']);
+const ALLOWED_CLASSES = new Set([
+  'parsely-figure',
+  'parsely-section-label',
+  'parsely-table',
+  'parsely-embed',
+]);
 
 export function isSafeLinkHref(href: string): boolean {
   // Browsers ignore control characters and whitespace inside a URL scheme
@@ -130,17 +139,29 @@ export function isSafeLinkHref(href: string): boolean {
   return ['http', 'https', 'mailto', 'tel'].includes(scheme[1]);
 }
 
-const SAFE_DATA_IMAGE = /^data:image\/(png|jpe?g|gif|webp|avif);base64,/i;
+export const SAFE_DATA_IMAGE = /^data:image\/(png|jpe?g|gif|webp|avif);base64,/i;
+
+/**
+ * How the address of a drawing made by svg-diagram.ts begins. Other SVG data addresses
+ * are turned away: on a page, those are the empty boxes that lazy loaders put in place
+ * of an image.
+ */
+export const DIAGRAM_SRC_PREFIX =
+  'data:image/svg+xml;charset=utf-8,%3Csvg data-parsely-diagram=%221%22 xmlns=%22http://www.w3.org/2000/svg%22';
+
+export function isDiagramSrc(src: string): boolean {
+  return src.startsWith(DIAGRAM_SRC_PREFIX);
+}
 
 export function isSafeImageSrc(src: string): boolean {
   const value = src.trim();
-  return /^https?:\/\//i.test(value) || SAFE_DATA_IMAGE.test(value);
+  return /^https?:\/\//i.test(value) || SAFE_DATA_IMAGE.test(value) || isDiagramSrc(value);
 }
 
 /**
  * Keep only reader-safe markup: structure (paragraphs, lists, headings, quotes),
- * inline emphasis, links and images. Event handlers, styles, ids and page classes
- * are all removed.
+ * inline emphasis, links, images and formulas. Event handlers, styles, ids and page
+ * classes are all removed.
  */
 export function sanitizeReaderHtml(html: string): string {
   if (!html) return '';
@@ -164,6 +185,7 @@ export function sanitizeReaderHtml(html: string): string {
     const el = node as Element;
     const tag = el.tagName.toLowerCase();
     if (DROPPED_TAGS.has(tag)) return null;
+    if (tag === 'math') return cleanMath(el, doc);
 
     if (!ALLOWED_TAGS.has(tag)) {
       const fragment = doc.createDocumentFragment();

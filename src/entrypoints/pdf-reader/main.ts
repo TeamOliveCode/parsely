@@ -189,8 +189,14 @@ async function loadPdf(url: string) {
       await ProgressStorage.savePreferences({ ...currentPrefs, paragraphSpacing: spacing });
     });
 
-    ui.onHighlightNote(async (paragraphIndex, selectedText, note) => {
-      await ProgressStorage.saveHighlightNote(url, paragraphIndex, selectedText, note);
+    ui.onHighlightNote(async (highlight) => {
+      await ProgressStorage.saveHighlightNote(url, highlight);
+      await refreshLists();
+      await ProgressStorage.refreshArticleEntryCounts(url);
+    });
+
+    ui.onHighlightDelete(async (highlight) => {
+      await ProgressStorage.deleteHighlightNote(url, highlight);
       await refreshLists();
       await ProgressStorage.refreshArticleEntryCounts(url);
     });

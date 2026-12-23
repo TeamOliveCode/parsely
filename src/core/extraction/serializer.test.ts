@@ -837,3 +837,129 @@ describe('Serializer long paragraphs', () => {
     expect(Serializer.serialize(`<p>${ko.repeat(3)}</p>`)).toHaveLength(1);
   });
 });
+
+describe('Serializer quotes, code and tables', () => {
+  it('keeps a quotation apart from the text around it', () => {
+    const result = Serializer.serialize(
+      '<p>He said the following at the ceremony that year.</p><blockquote><p>Your time is limited.</p><p>Stay hungry.</p><cite>Steve Jobs</cite></blockquote><p>The author goes on with the story after the quote.</p>'
+    );
+    expect(result).toEqual([
+      'He said the following at the ceremony that year.',
+      '<blockquote><p>Your time is limited.</p><p>Stay hungry.</p>Steve Jobs</blockquote>',
+      'The author goes on with the story after the quote.',
+    ]);
+  });
+
+  it('gives each paragraph of a long quotation its own page', () => {
+    const p = `<p>${'A sentence of the quotation. '.repeat(14)}</p>`;
+    const result = Serializer.serialize(`<blockquote>${p}${p}</blockquote>`);
+    expect(result).toHaveLength(2);
+    expect(result.every((page) => /^<blockquote><p>.*<\/p><\/blockquote>$/.test(page))).toBe(true);
+  });
+
+  it('keeps code exactly as written', () => {
+    const code = 'function add(a, ...rest) {\n  return a; // said Hello\n\n}';
+    const [page] = Serializer.serialize(`<pre><code>${code}</code></pre>`);
+    expect(page).toBe(`<pre><code>${code}</code></pre>`);
+  });
+
+  it('keeps the rows and cells of a table', () => {
+    const [page] = Serializer.serialize(
+      '<table><tr><th>Model</th><th>Score</th></tr><tr><td>A</td><td>91.2</td></tr></table>'
+    );
+    expect(page).toBe(
+      '<div class="parsely-table"><table><tbody><tr><th>Model</th><th>Score</th></tr><tr><td>A</td><td>91.2</td></tr></tbody></table></div>'
+    );
+  });
+
+  it('reads a layout table as text, without running its cells together', () => {
+    const result = Serializer.serialize(
+      '<table><tr><td>Menu</td><td><p>The article itself sits in this cell of the layout.</p></td></tr></table>'
+    );
+    expect(result.join(' ')).toContain('Menu The article itself');
+    expect(result.join(' ')).not.toContain('<table');
+  });
+
+  it('drops scripts and handlers inside kept blocks', () => {
+    const [page] = Serializer.serialize(
+      '<blockquote onclick="x()">Quoted <script>bad()</script><a href="javascript:x">words</a></blockquote>'
+    );
+    expect(page).toBe('<blockquote>Quoted words</blockquote>');
+  });
+});
+
+describe('Serializer formulas', () => {
+  const formula = (text: string, attrs = '') => `<math${attrs}><mi>${text}</mi></math>`;
+
+  it('keeps an inline formula inside its sentence', () => {
+    const html = `<p>The energy ${formula('E')} is what the equation says, <a href="https://e.com/">see ${formula('m')}</a>.</p>`;
+    expect(Serializer.serialize(html)).toEqual([
+      `The energy ${formula('E')} is what the equation says, <a href="https://e.com/" target="_blank" rel="noopener noreferrer">see ${formula('m')}</a>.`,
+    ]);
+  });
+
+  it('does not clean up or split the text of a formula', () => {
+    const inside = 'said Hello.. A! B? C. D';
+    const sentence = `Some words that come before ${formula(inside)} and some words that come after it. `;
+    const pages = Serializer.serialize(`<p>${sentence.repeat(12)}</p>`);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.join(' ').split(formula(inside))).toHaveLength(13);
+    for (const page of pages) expect(page.endsWith('it.')).toBe(true);
+  });
+
+  it('keeps a displayed formula with the text before it, on its own line', () => {
+    const block = formula('x', ' display="block"');
+    expect(
+      Serializer.serialize(
+        `<p>The transform of a function is defined as</p><p>${formula('x')}</p><p>(3)</p><p>where the letters mean what they usually mean in this field.</p>`
+      )
+    ).toEqual([
+      `The transform of a function is defined as<br>${block} (3)`,
+      'where the letters mean what they usually mean in this field.',
+    ]);
+  });
+
+  it('keeps formulas in headings, lists, tables and captions', () => {
+    const html = `<h2>About ${formula('a')}</h2><ul><li>Item ${formula('b')}</li></ul><table><tr><td>${formula('c')}</td></tr></table><figure><img src="https://e.com/i.png"><figcaption>Plot of ${formula('d')}</figcaption></figure>`;
+    const pages = Serializer.serialize(html).join('');
+    for (const name of ['a', 'b', 'c', 'd']) expect(pages).toContain(formula(name));
+  });
+
+  it('reads the MathML of a formula in selected page markup', () => {
+    const html = `<p>Here <span class="katex"><span class="katex-mathml">${formula('x')}</span><span class="katex-html">x</span></span> stands for the unknown.</p>`;
+    expect(Serializer.serialize(html)).toEqual([`Here ${formula('x')} stands for the unknown.`]);
+  });
+
+  it('cleans the markup of formulas', () => {
+    const html =
+      '<p>A formula <math onclick="alert(1)" href="javascript:alert(1)"><mi>x</mi><mtext><img src=x onerror=alert(1)></mtext></math> that tries something.</p>';
+    expect(Serializer.serialize(html)).toEqual([
+      'A formula <math><mi>x</mi><mtext></mtext></math> that tries something.',
+    ]);
+  });
+});
+
+describe('Serializer leftovers', () => {
+  it('leaves no internal markers in captions and in lists with several blocks', () => {
+    const pages = Serializer.serialize(
+      '<figure><img src="https://e.com/i.png"><figcaption>A caption</figcaption></figure><ul><li><p>First block of an item.</p><p>Second block of the item.</p></li></ul><ol><li>One<p>More about one, in a paragraph.</p></li></ol>'
+    );
+    expect(pages.join('')).not.toMatch(/[\uE000-\uE0FF]/);
+    expect(pages[0]).toContain('<figcaption>A caption</figcaption>');
+  });
+
+  it('keeps a fragment that is too short for a page of its own', () => {
+    const long = 'This is a longer paragraph that follows a very short one. '.repeat(4).trim();
+    expect(Serializer.serialize(`<div>and then</div><p>${long}</p>`)).toEqual([`and then ${long}`]);
+  });
+
+  it('gives a video a page of its own', () => {
+    const embed =
+      '<figure class="parsely-embed"><figcaption><a href="https://vimeo.com/1">Watch on Vimeo</a></figcaption></figure>';
+    const pages = Serializer.serialize(
+      `<p>A sentence before the video.</p>${embed}<p>A sentence after the video.</p>`
+    );
+    expect(pages).toHaveLength(3);
+    expect(pages[1]).toContain('class="parsely-embed"');
+  });
+});

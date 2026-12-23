@@ -48,11 +48,11 @@ export class MarkdownExporter {
       }
 
       if (notes.length > 0) {
-        lines.push('### Highlight Notes');
+        lines.push('### Highlights');
         lines.push('');
         for (const note of notes) {
           lines.push(`- > "${note.context}"`);
-          lines.push(`  ${note.text}`);
+          if (note.text) lines.push(`  ${note.text}`);
           lines.push('');
         }
       }

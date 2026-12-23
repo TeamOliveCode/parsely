@@ -14,27 +14,28 @@ export class OnboardingGuide {
   private steps: OnboardingStep[] = [
     {
       targetId: 'paragraph-container',
-      title: 'Focus Reading',
+      title: 'One page at a time',
       description:
-        'Read one paragraph at a time. Use arrow keys (← → ↑ ↓) or click to navigate. Drag text to add notes.',
+        'Arrow keys, Space or a click turn the page. Select a passage to highlight it, copy it or add a note.',
       position: 'bottom',
     },
     {
-      targetId: 'toolbar',
-      title: 'Toolbar',
-      description: 'Add memos, save bookmarks, and view your library.',
+      targetId: 'section-btn',
+      title: 'See more at once',
+      description:
+        'Turn on whole sections to read paragraphs together with their lists. V switches back and forth.',
       position: 'bottom',
     },
     {
-      targetId: 'bottom-left-controls',
-      title: 'Display',
-      description: 'Adjust background darkness and font size.',
-      position: 'bottom',
+      targetId: 'page-map',
+      title: 'Where you are',
+      description: 'Each line is a page of the article. Click one to go there.',
+      position: 'left',
     },
     {
       targetId: 'settings-btn',
-      title: 'Settings',
-      description: 'Change fonts, spacing, and shortcuts.',
+      title: 'Make it comfortable',
+      description: 'Dimming, text size, width and typeface are here.',
       position: 'bottom',
     },
   ];
@@ -46,127 +47,24 @@ export class OnboardingGuide {
   public getStyles(): string {
     return `
       .onboarding-tooltip {
-        position: fixed;
-        background: #1a1a1a;
-        border: 1px solid rgba(0, 255, 159, 0.5);
-        border-radius: 12px;
-        padding: 16px 20px;
-        width: 280px;
-        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
-        z-index: 9999;
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity 0.25s ease;
+        position: fixed; width: 280px; box-sizing: border-box; padding: 18px 20px 14px; z-index: 9999;
+        background: var(--text); color: #23261f; border-radius: 6px;
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+        opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
       }
-      .onboarding-tooltip.visible {
-        opacity: 1;
-        pointer-events: auto;
-      }
-      .tooltip-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 6px;
-      }
-      .tooltip-step {
-        font-size: 0.65rem;
-        color: rgba(255, 255, 255, 0.4);
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-      }
-      .tooltip-title {
-        font-size: 1rem;
-        font-weight: 600;
-        color: #fff;
-        margin-bottom: 8px;
-      }
-      .tooltip-description {
-        font-size: 0.85rem;
-        color: rgba(255, 255, 255, 0.65);
-        line-height: 1.5;
-        margin-bottom: 14px;
-      }
-      .tooltip-footer {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-      }
-      .tooltip-dots {
-        display: flex;
-        gap: 6px;
-      }
-      .tooltip-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: rgba(255, 255, 255, 0.2);
-        transition: all 0.2s ease;
-      }
-      .tooltip-dot.active {
-        background: #00ff9f;
-        transform: scale(1.2);
-      }
-      .tooltip-dot.completed {
-        background: rgba(0, 255, 159, 0.5);
-      }
-      .tooltip-actions {
-        display: flex;
-        gap: 10px;
-      }
-      .tooltip-skip {
-        background: none;
-        border: none;
-        color: rgba(255, 255, 255, 0.4);
-        font-size: 0.75rem;
-        cursor: pointer;
-        padding: 6px 10px;
-        transition: color 0.2s ease;
-      }
-      .tooltip-skip:hover {
-        color: rgba(255, 255, 255, 0.7);
-      }
-      .tooltip-next {
-        background: #00ff9f;
-        border: none;
-        color: #000;
-        font-size: 0.75rem;
-        font-weight: 600;
-        padding: 8px 16px;
-        border-radius: 6px;
-        cursor: pointer;
-        transition: background 0.2s ease;
-      }
-      .tooltip-next:hover {
-        background: #00e690;
-      }
+      .onboarding-tooltip.visible { opacity: 1; pointer-events: auto; }
+      .tooltip-title { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+      .tooltip-description { font-size: 14px; line-height: 1.55; margin-bottom: 14px; }
+      .tooltip-footer { display: flex; align-items: center; gap: 18px; }
+      .tooltip-step { flex: 1; color: rgba(35, 38, 31, 0.6); font-variant-numeric: tabular-nums; }
+      .tooltip-skip { color: rgba(35, 38, 31, 0.7); }
+      .tooltip-next { padding: 6px 14px; border-radius: 4px; background: var(--stem); color: #fff; font-weight: 600; }
+      .onboarding-tooltip :focus-visible { outline-color: var(--stem); }
       .onboarding-highlight {
-        position: fixed;
-        border: 2px solid #00ff9f;
-        border-radius: 12px;
-        pointer-events: none;
-        z-index: 9998;
-        opacity: 0;
-        transition: all 0.3s ease;
-        background: transparent;
+        position: fixed; z-index: 9998; pointer-events: none; border-radius: 6px;
+        border: 1px solid var(--text); opacity: 0; transition: opacity 0.2s ease;
       }
-      .onboarding-highlight.visible {
-        opacity: 1;
-      }
-      .onboarding-highlight::before {
-        content: '';
-        position: absolute;
-        top: -5px;
-        left: -5px;
-        right: -5px;
-        bottom: -5px;
-        border: 2px solid rgba(0, 255, 159, 0.3);
-        border-radius: 15px;
-        animation: pulseHighlight 2s ease-in-out infinite;
-      }
-      @keyframes pulseHighlight {
-        0%, 100% { opacity: 1; }
-        50% { opacity: 0.5; }
-      }
+      .onboarding-highlight.visible { opacity: 0.7; }
     `;
   }
 
@@ -174,17 +72,12 @@ export class OnboardingGuide {
     return `
       <div class="onboarding-highlight" id="onboarding-highlight"></div>
       <div class="onboarding-tooltip" id="onboarding-tooltip">
-        <div class="tooltip-header">
-          <span class="tooltip-step" id="tooltip-step"></span>
-        </div>
         <div class="tooltip-title" id="tooltip-title"></div>
         <div class="tooltip-description" id="tooltip-description"></div>
         <div class="tooltip-footer">
-          <div class="tooltip-dots" id="tooltip-dots"></div>
-          <div class="tooltip-actions">
-            <button class="tooltip-skip" id="tooltip-skip">Skip</button>
-            <button class="tooltip-next" id="tooltip-next">Next</button>
-          </div>
+          <span class="tooltip-step" id="tooltip-step"></span>
+          <button class="tooltip-skip" id="tooltip-skip">Skip</button>
+          <button class="tooltip-next" id="tooltip-next">Next</button>
         </div>
       </div>
     `;
@@ -203,23 +96,17 @@ export class OnboardingGuide {
       e.stopPropagation();
       this.nextStep();
     });
-
-    this.renderDots();
-  }
-
-  private renderDots(): void {
-    const dotsContainer = this.shadowRoot.getElementById('tooltip-dots');
-    if (!dotsContainer) return;
-
-    dotsContainer.innerHTML = this.steps
-      .map((_, i) => `<div class="tooltip-dot" data-index="${i}"></div>`)
-      .join('');
   }
 
   private getElementRect(elementId: string): DOMRect | null {
     const element = this.shadowRoot.getElementById(elementId);
     if (!element) return null;
     return element.getBoundingClientRect();
+  }
+
+  /** The page changed under the guide: keep the outline on its target. */
+  public refresh(): void {
+    this.updateStep();
   }
 
   private updateStep(): void {
@@ -247,21 +134,10 @@ export class OnboardingGuide {
     // Update tooltip
     this.updateTooltip(step, rect, padding);
 
-    // Update dots
-    const dots = this.shadowRoot.querySelectorAll('.tooltip-dot');
-    dots.forEach((dot, i) => {
-      dot.classList.remove('active', 'completed');
-      if (i === this.currentStep) {
-        dot.classList.add('active');
-      } else if (i < this.currentStep) {
-        dot.classList.add('completed');
-      }
-    });
-
     // Update button text
     const nextBtn = this.shadowRoot.getElementById('tooltip-next');
     if (nextBtn) {
-      nextBtn.textContent = this.currentStep === this.steps.length - 1 ? 'Got it!' : 'Next';
+      nextBtn.textContent = this.currentStep === this.steps.length - 1 ? 'Start reading' : 'Next';
     }
   }
 
@@ -351,6 +227,10 @@ export class OnboardingGuide {
     if (this.isActive) return;
     this.isActive = true;
     this.currentStep = 0;
+    // Leave out controls this reader does not have (PDFs have no sections)
+    this.steps = this.steps.filter(
+      ({ targetId }) => this.shadowRoot.getElementById(targetId)?.style.display !== 'none'
+    );
 
     const highlight = this.shadowRoot.getElementById('onboarding-highlight');
     const tooltip = this.shadowRoot.getElementById('onboarding-tooltip');

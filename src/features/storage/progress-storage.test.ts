@@ -185,7 +185,11 @@ describe('ProgressStorage', () => {
     const testUrl = 'https://example.com';
 
     it('should save and retrieve highlight notes', async () => {
-      await ProgressStorage.saveHighlightNote(testUrl, 0, 'selected text', 'my note');
+      await ProgressStorage.saveHighlightNote(testUrl, {
+        paragraphIndex: 0,
+        selectedText: 'selected text',
+        note: 'my note',
+      });
 
       const notes = await ProgressStorage.getHighlightNotes(testUrl);
       expect(notes).toHaveLength(1);
@@ -194,25 +198,53 @@ describe('ProgressStorage', () => {
     });
 
     it('should update existing highlight note', async () => {
-      await ProgressStorage.saveHighlightNote(testUrl, 0, 'text', 'original note');
-      await ProgressStorage.saveHighlightNote(testUrl, 0, 'text', 'updated note');
+      await ProgressStorage.saveHighlightNote(testUrl, {
+        paragraphIndex: 0,
+        selectedText: 'text',
+        note: 'original note',
+      });
+      await ProgressStorage.saveHighlightNote(testUrl, {
+        paragraphIndex: 0,
+        selectedText: 'text',
+        note: 'updated note',
+      });
 
       const notes = await ProgressStorage.getHighlightNotes(testUrl);
       expect(notes).toHaveLength(1);
       expect(notes[0].note).toBe('updated note');
     });
 
-    it('should delete note when saving empty text', async () => {
-      await ProgressStorage.saveHighlightNote(testUrl, 0, 'text', 'to delete');
-      await ProgressStorage.saveHighlightNote(testUrl, 0, 'text', '');
+    it('should keep a highlight without a note', async () => {
+      const highlight = { paragraphIndex: 0, selectedText: 'text' };
+      await ProgressStorage.saveHighlightNote(testUrl, { ...highlight, note: 'first' });
+      await ProgressStorage.saveHighlightNote(testUrl, { ...highlight, note: '' });
 
       const notes = await ProgressStorage.getHighlightNotes(testUrl);
-      expect(notes).toHaveLength(0);
+      expect(notes).toHaveLength(1);
+      expect(notes[0].note).toBe('');
+    });
+
+    it('should tell the same word in two places apart', async () => {
+      const word = { paragraphIndex: 0, selectedText: 'state', note: '' };
+      await ProgressStorage.saveHighlightNote(testUrl, { ...word, before: 'the', after: 'of' });
+      await ProgressStorage.saveHighlightNote(testUrl, { ...word, before: 'a', after: 'is' });
+      expect(await ProgressStorage.getHighlightNotes(testUrl)).toHaveLength(2);
+
+      await ProgressStorage.deleteHighlightNote(testUrl, { ...word, before: 'a', after: 'is' });
+      const notes = await ProgressStorage.getHighlightNotes(testUrl);
+      expect(notes.map((n) => n.before)).toEqual(['the']);
     });
 
     it('should delete highlight note', async () => {
-      await ProgressStorage.saveHighlightNote(testUrl, 0, 'text', 'note');
-      await ProgressStorage.deleteHighlightNote(testUrl, 0, 'text');
+      await ProgressStorage.saveHighlightNote(testUrl, {
+        paragraphIndex: 0,
+        selectedText: 'text',
+        note: 'note',
+      });
+      await ProgressStorage.deleteHighlightNote(testUrl, {
+        paragraphIndex: 0,
+        selectedText: 'text',
+      });
 
       const notes = await ProgressStorage.getHighlightNotes(testUrl);
       expect(notes).toHaveLength(0);

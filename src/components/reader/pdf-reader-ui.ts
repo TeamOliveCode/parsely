@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import { ReaderUI } from './reader-ui';
+import { LEAF } from '../theme';
 import type { ExtractionResult, ParagraphInfo } from '../../core/extraction/pdf-extractor';
 import type { ScrollController } from '../../core/navigation/scroll-controller';
 import type { KeyboardController } from '../../core/navigation/keyboard-controller';
@@ -14,6 +15,7 @@ import type {
   ParagraphSpacingChangeCallback,
   EmailSubscribeCallback,
   HighlightNoteCallback,
+  HighlightDeleteCallback,
   GoToParagraphCallback,
   Bookmark,
   HighlightNote,
@@ -86,10 +88,6 @@ export class PDFReaderUI {
     style.textContent = `
       .pdf-preview-container {
         width: 320px;
-        background: rgba(255, 255, 255, 0.03);
-        border-radius: 12px;
-        overflow: hidden;
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
       }
       .pdf-preview-wrapper {
         position: relative;
@@ -106,23 +104,20 @@ export class PDFReaderUI {
         width: 100%;
         height: auto;
         display: block;
-        border-radius: 4px;
+        border-radius: 2px;
       }
       .pdf-highlight-overlay {
         position: absolute;
-        background: rgba(0, 255, 159, 0.15);
-        border: 2px solid rgba(0, 255, 159, 0.6);
-        border-radius: 4px;
+        background: ${LEAF};
+        mix-blend-mode: multiply;
+        border-radius: 2px;
         pointer-events: none;
         transition: all 0.2s ease;
         display: none;
       }
       .pdf-page-indicator {
-        text-align: center;
-        padding: 8px;
-        font-size: 0.75rem;
-        color: rgba(255, 255, 255, 0.5);
-        border-top: 1px solid rgba(255, 255, 255, 0.1);
+        padding: 0 16px;
+        color: var(--text-soft);
       }
     `;
     slot.appendChild(style);
@@ -387,6 +382,10 @@ export class PDFReaderUI {
 
   public onHighlightNote(callback: HighlightNoteCallback): void {
     this.readerUI.onHighlightNote(callback);
+  }
+
+  public onHighlightDelete(callback: HighlightDeleteCallback): void {
+    this.readerUI.onHighlightDelete(callback);
   }
 
   public onGoToParagraph(callback: GoToParagraphCallback): void {

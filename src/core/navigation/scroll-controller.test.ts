@@ -1,387 +1,233 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ScrollController } from './scroll-controller';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { ScrollController, isWheelClick } from './scroll-controller';
 import { ReaderState } from '../state/reader-state';
+
+/** Deltas of a trackpad swipe at 60 Hz: fingers speed up, leave, and momentum dies away. */
+function swipe(peak = 90, contact = [2, 9, 26, 55, 80]): number[] {
+  const deltas = contact.map((d) => (d / 80) * peak);
+  for (let v = peak; v > 0.6; v *= 0.95) deltas.push(Math.max(1, Math.round(v)));
+  return deltas;
+}
 
 describe('ScrollController', () => {
   let state: ReaderState;
   let controller: ScrollController;
+  let now: number;
 
   beforeEach(() => {
-    vi.useFakeTimers();
-    state = new ReaderState([
-      'Para 1',
-      'Para 2',
-      'Para 3',
-      'Para 4',
-      'Para 5',
-      'Para 6',
-      'Para 7',
-      'Para 8',
-      'Para 9',
-      'Para 10',
-    ]);
+    state = new ReaderState(Array.from({ length: 30 }, (_, i) => `Page ${i + 1}`));
     controller = new ScrollController(state);
+    now = 1000;
   });
 
-  afterEach(() => {
-    controller.destroy();
-    vi.useRealTimers();
+  const page = () => state.getCurrentIndex();
+  const send = (deltas: number[], step = 16, scrollWithin?: (d: number) => boolean) => {
+    for (const delta of deltas) {
+      now += step;
+      controller.handleWheel(delta, { time: now, scrollWithin });
+    }
+  };
+  const notch = (delta: number, after = 200, scrollWithin?: (d: number) => boolean) => {
+    now += after;
+    controller.handleWheel(delta, { notch: true, time: now, scrollWithin });
+  };
+
+  it('consumes every wheel event', () => {
+    for (const delta of [10, -10, 0, -0]) expect(controller.handleWheel(delta)).toBe(true);
+    expect(page()).toBe(0);
   });
 
-  describe('Basic Scroll Behavior', () => {
-    it('should always return true (consume wheel events)', () => {
-      expect(controller.handleWheel(10)).toBe(true);
-      expect(controller.handleWheel(-10)).toBe(true);
-      expect(controller.handleWheel(0)).toBe(true);
+  describe('trackpad', () => {
+    it.each([30, 60, 90, 150, 300, 600])('turns one page per swipe (peak %i)', (peak) => {
+      send(swipe(peak));
+      expect(page()).toBe(1);
     });
 
-    it('should navigate next on downward scroll past threshold', () => {
-      controller.handleWheel(60); // Above SINGLE_SCROLL_THRESHOLD (50)
-
-      expect(state.getCurrentIndex()).toBe(1);
-    });
-
-    it('should navigate prev on upward scroll past threshold', () => {
+    it('turns one page back per upward swipe', () => {
       state.goTo(5);
-      controller.handleWheel(-60); // Negative = upward
-
-      expect(state.getCurrentIndex()).toBe(4);
+      send(swipe().map((d) => -d));
+      expect(page()).toBe(4);
     });
 
-    it('should not navigate on scroll below threshold', () => {
-      controller.handleWheel(30); // Below threshold
-
-      expect(state.getCurrentIndex()).toBe(0);
-    });
-  });
-
-  describe('Delta Accumulation', () => {
-    it('should accumulate small scrolls to reach threshold', () => {
-      controller.handleWheel(20);
-      expect(state.getCurrentIndex()).toBe(0);
-
-      controller.handleWheel(20);
-      expect(state.getCurrentIndex()).toBe(0);
-
-      controller.handleWheel(20); // Total: 60, above threshold
-      expect(state.getCurrentIndex()).toBe(1);
+    it('stays at one page when the speed is uneven', () => {
+      const uneven = swipe(100).map((d, i) => Math.max(1, d * [1, 1.35, 0.7, 1.1, 0.85][i % 5]));
+      send(uneven);
+      expect(page()).toBe(1);
     });
 
-    it('should reset accumulated delta after threshold time (150ms)', () => {
-      controller.handleWheel(40);
-      expect(state.getCurrentIndex()).toBe(0);
-
-      vi.advanceTimersByTime(200); // Past SCROLL_RESET_DELAY
-
-      controller.handleWheel(40); // Should start fresh
-      expect(state.getCurrentIndex()).toBe(0); // Still below threshold
+    it('stays at one page when events are handled late and arrive merged', () => {
+      const deltas = swipe(100);
+      send(deltas.slice(0, 12));
+      const merged = deltas.slice(12, 19).reduce((sum, d) => sum + d, 0);
+      send([merged], 16 * 7);
+      send(deltas.slice(19));
+      expect(page()).toBe(1);
     });
 
-    it('should reset accumulated delta after navigation', () => {
-      controller.handleWheel(60); // Navigate
-      expect(state.getCurrentIndex()).toBe(1);
-
-      // Accumulated delta should be reset, need full threshold again
-      vi.advanceTimersByTime(100); // Wait for debounce
-
-      controller.handleWheel(30);
-      expect(state.getCurrentIndex()).toBe(1); // Not enough for another navigation
-    });
-  });
-
-  describe('Fast Scroll', () => {
-    it('should skip multiple paragraphs on fast scroll', () => {
-      vi.advanceTimersByTime(100); // Ensure clean state
-
-      controller.handleWheel(200); // Well above FAST_SCROLL_THRESHOLD (150)
-
-      // Should move multiple paragraphs (up to FAST_SCROLL_MULTIPLIER = 3)
-      expect(state.getCurrentIndex()).toBeGreaterThan(1);
+    it('stays at one page when the fingers slow down just before leaving', () => {
+      send([5, 40, 120, 20, 10, 90, 86, 82]);
+      for (let v = 78; v > 1; v *= 0.95) send([v]);
+      expect(page()).toBe(1);
     });
 
-    it('should respect FAST_SCROLL_MULTIPLIER limit', () => {
-      vi.advanceTimersByTime(100);
-
-      controller.handleWheel(500); // Very fast scroll
-
-      // Should move at most 3 paragraphs (FAST_SCROLL_MULTIPLIER)
-      expect(state.getCurrentIndex()).toBeLessThanOrEqual(3);
-    });
-
-    it('should handle fast upward scroll', () => {
-      state.goTo(5);
-      vi.advanceTimersByTime(100);
-
-      controller.handleWheel(-200);
-
-      expect(state.getCurrentIndex()).toBeLessThan(5);
-      expect(state.getCurrentIndex()).toBeGreaterThanOrEqual(2); // At most 3 back from 5
-    });
-  });
-
-  describe('Debouncing', () => {
-    it('should debounce rapid navigation', () => {
-      controller.handleWheel(60); // First navigation
-      expect(state.getCurrentIndex()).toBe(1);
-
-      controller.handleWheel(60); // Immediate second - should be debounced
-      expect(state.getCurrentIndex()).toBe(1);
-
-      vi.advanceTimersByTime(100); // Wait for debounce to clear
-      controller.handleWheel(60);
-      expect(state.getCurrentIndex()).toBe(2);
-    });
-
-    it('should allow navigation after debounce delay', () => {
-      controller.handleWheel(60);
-      expect(state.getCurrentIndex()).toBe(1);
-
-      vi.advanceTimersByTime(90); // Past DEBOUNCE_DELAY (80)
-
-      controller.handleWheel(60);
-      expect(state.getCurrentIndex()).toBe(2);
-    });
-  });
-
-  describe('Direction Changes', () => {
-    it('should handle direction reversal', () => {
-      state.goTo(5);
-
-      controller.handleWheel(60); // Down to 6
-      expect(state.getCurrentIndex()).toBe(6);
-
-      vi.advanceTimersByTime(100);
-
-      controller.handleWheel(-60); // Up to 5
-      expect(state.getCurrentIndex()).toBe(5);
-    });
-
-    it('should cancel out opposing scroll directions', () => {
-      controller.handleWheel(40); // Accumulate positive
-      controller.handleWheel(-30); // Accumulate negative
-
-      // Net delta = 10, below threshold
-      expect(state.getCurrentIndex()).toBe(0);
-    });
-  });
-
-  describe('Boundary Conditions', () => {
-    it('should not go below zero', () => {
-      controller.handleWheel(-100);
-      controller.handleWheel(-100);
-
-      expect(state.getCurrentIndex()).toBe(0);
-    });
-
-    it('should complete at end of content', () => {
-      state.goTo(8);
-
-      let completed = false;
-      state.subscribe((i, t, r, c) => {
-        completed = c;
-      });
-
-      controller.handleWheel(60); // To 9
-      vi.advanceTimersByTime(100);
-      controller.handleWheel(60); // Complete
-
-      expect(completed).toBe(true);
-    });
-
-    it('should handle scroll at boundaries gracefully', () => {
-      // At start, scroll up
-      controller.handleWheel(-100);
-      expect(state.getCurrentIndex()).toBe(0);
-
-      // Go to end
-      state.goTo(9);
-      let completed = false;
-      state.subscribe((i, t, r, c) => {
-        completed = c;
-      });
-
-      vi.advanceTimersByTime(100);
-      controller.handleWheel(100); // Past end
-
-      expect(completed).toBe(true);
-    });
-  });
-
-  describe('Zero and Edge Values', () => {
-    it('should handle zero delta', () => {
-      controller.handleWheel(0);
-      expect(state.getCurrentIndex()).toBe(0);
-    });
-
-    it('should handle very small deltas', () => {
-      for (let i = 0; i < 100; i++) {
-        controller.handleWheel(1);
+    it('turns a page for each swipe after a pause', () => {
+      for (let i = 1; i <= 4; i++) {
+        send(swipe());
+        now += 200;
+        expect(page()).toBe(i);
       }
-      // After 100 small scrolls with accumulation = 100, should have navigated
-      expect(state.getCurrentIndex()).toBeGreaterThanOrEqual(1);
     });
 
-    it('should handle negative zero', () => {
-      controller.handleWheel(-0);
-      expect(state.getCurrentIndex()).toBe(0);
+    it('turns a page for a new swipe that cuts into the momentum of the last one', () => {
+      send(swipe().slice(0, 25));
+      expect(page()).toBe(1);
+      send(swipe().slice(0, 25));
+      expect(page()).toBe(2);
+      send(swipe());
+      expect(page()).toBe(3);
+    });
+
+    it('turns back at once when the direction changes', () => {
+      state.goTo(5);
+      send(swipe().slice(0, 12));
+      expect(page()).toBe(6);
+      send([-10, -30, -40]);
+      expect(page()).toBe(5);
+    });
+
+    it('ignores a small movement, and does not add up movements far apart', () => {
+      send([10, 20]);
+      now += 200;
+      send([15, 20]);
+      expect(page()).toBe(0);
+    });
+
+    it('turns the page on a slow, steady movement', () => {
+      send(Array(10).fill(8));
+      expect(page()).toBe(1);
     });
   });
 
-  describe('destroy()', () => {
-    it('should clean up timeout on destroy', () => {
-      controller.handleWheel(60); // Creates timeout
-
-      // Should not throw
-      expect(() => controller.destroy()).not.toThrow();
+  describe('mouse wheel', () => {
+    it('turns one page per click, however far a click scrolls', () => {
+      notch(100);
+      expect(page()).toBe(1);
+      notch(400);
+      expect(page()).toBe(2);
+      notch(-100);
+      expect(page()).toBe(1);
     });
 
-    it('should be safe to call destroy multiple times', () => {
+    it('follows quick clicks, but not two events of the same click', () => {
+      notch(100);
+      notch(100, 100);
+      expect(page()).toBe(2);
+      notch(100, 10);
+      expect(page()).toBe(2);
+    });
+  });
+
+  describe('pages taller than the screen', () => {
+    /** A page with `left` px still below the fold. */
+    const tallPage = (left: number) => {
+      const scrolled: number[] = [];
+      return {
+        scrolled,
+        scrollWithin: (delta: number) => {
+          if (left <= 0) return false;
+          left -= delta;
+          scrolled.push(delta);
+          return true;
+        },
+      };
+    };
+
+    it('scrolls the page, and turns it only with the next swipe', () => {
+      const tall = tallPage(300);
+      send(swipe(), 16, tall.scrollWithin);
+      expect(tall.scrolled.length).toBeGreaterThan(3);
+      expect(page()).toBe(0);
+      now += 200;
+      send(swipe(), 16, tall.scrollWithin);
+      expect(page()).toBe(1);
+    });
+
+    it('does not scroll the new page with what is left of the swipe', () => {
+      send(swipe().slice(0, 6));
+      expect(page()).toBe(1);
+      const next = tallPage(500);
+      send(swipe().slice(6), 16, next.scrollWithin);
+      expect(next.scrolled).toEqual([]);
+      expect(page()).toBe(1);
+    });
+
+    it('stops at the end of the page while the wheel is spinning', () => {
+      const tall = tallPage(200);
+      for (let i = 0; i < 4; i++) notch(100, 50, tall.scrollWithin);
+      expect(page()).toBe(0);
+      notch(100, 200, tall.scrollWithin);
+      expect(page()).toBe(1);
+    });
+  });
+
+  describe('edges of the article', () => {
+    it('stays on the first page', () => {
+      send(swipe().map((d) => -d));
+      notch(-100);
+      expect(page()).toBe(0);
+    });
+
+    it('completes after the last page', () => {
+      state.goTo(29);
+      let completed = false;
+      state.subscribe((_index, _text, _remaining, isCompleted) => {
+        completed = isCompleted;
+      });
+      send(swipe());
+      expect(completed).toBe(true);
+    });
+
+    it('copes with an article without pages', () => {
+      const empty = new ScrollController(new ReaderState([]));
       expect(() => {
-        controller.destroy();
-        controller.destroy();
-        controller.destroy();
+        empty.handleWheel(100, { notch: true });
+        empty.handleWheel(-100);
+        empty.destroy();
+        empty.destroy();
       }).not.toThrow();
     });
   });
 
-  describe('Real-World Scenarios', () => {
-    it('should handle trackpad gestures (many small deltas)', () => {
-      // Simulate trackpad smooth scroll
-      for (let i = 0; i < 10; i++) {
-        controller.handleWheel(8);
-        vi.advanceTimersByTime(10);
-      }
+  it('continues from where the reader was taken by other means', () => {
+    send(swipe());
+    state.goTo(9);
+    now += 200;
+    send(swipe());
+    expect(page()).toBe(10);
+    state.setParagraphs(['New 1', 'New 2', 'New 3']);
+    now += 200;
+    send(swipe());
+    expect(page()).toBe(1);
+  });
+});
 
-      // Total delta = 80, should have navigated
-      expect(state.getCurrentIndex()).toBeGreaterThanOrEqual(1);
-    });
+describe('isWheelClick', () => {
+  const wheel = (deltaY: number, wheelDeltaY: number) =>
+    ({ deltaY, wheelDeltaY }) as unknown as WheelEvent;
 
-    it('should handle mouse wheel clicks (discrete deltas)', () => {
-      // Simulate mouse wheel with 100px per click
-      controller.handleWheel(100);
-      expect(state.getCurrentIndex()).toBe(1);
-
-      vi.advanceTimersByTime(500);
-
-      controller.handleWheel(100);
-      expect(state.getCurrentIndex()).toBe(2);
-    });
-
-    it('should handle flick scroll gestures', () => {
-      // Simulate a fast flick with decreasing deltas
-      controller.handleWheel(150);
-      expect(state.getCurrentIndex()).toBeGreaterThan(0);
-
-      vi.advanceTimersByTime(100);
-
-      controller.handleWheel(80);
-      controller.handleWheel(40);
-      controller.handleWheel(20);
-
-      // Should have navigated further
-      expect(state.getCurrentIndex()).toBeGreaterThan(1);
-    });
-
-    it('should handle scroll reversal mid-gesture', () => {
-      state.goTo(5);
-
-      // Start scrolling down
-      controller.handleWheel(40);
-      // User changes mind, scrolls up
-      controller.handleWheel(-80);
-
-      // Net: -40, should go up if threshold reached
-      // Actually needs to reach -50 threshold
-      controller.handleWheel(-20); // Net: -60
-
-      expect(state.getCurrentIndex()).toBe(4);
-    });
+  it('tells mouse wheels from trackpads on macOS', () => {
+    for (const lines of [6554, 13107, 98304.0 + 1]) {
+      expect(isWheelClick(wheel((lines / 65536) * 40, 0), true)).toBe(true);
+    }
+    for (const px of [1, -4, 40, 120]) expect(isWheelClick(wheel(px, px * -3), true)).toBe(false);
+    // Whole trackpad pixels in a page zoomed to 110%
+    expect(isWheelClick(wheel(7 / 1.1, -21), true)).toBe(false);
   });
 
-  describe('Timing Edge Cases', () => {
-    it('should handle scroll exactly at reset boundary', () => {
-      controller.handleWheel(40);
-      vi.advanceTimersByTime(151); // Just past SCROLL_RESET_DELAY
-
-      controller.handleWheel(40);
-      expect(state.getCurrentIndex()).toBe(0); // Reset happened, below threshold
-    });
-
-    it('should handle scroll just before reset', () => {
-      controller.handleWheel(40);
-      vi.advanceTimersByTime(149); // Just before reset
-
-      controller.handleWheel(40); // Should accumulate
-      expect(state.getCurrentIndex()).toBe(1); // Total 80 > 50 threshold
-    });
-
-    it('should handle debounce exactly at boundary', () => {
-      controller.handleWheel(60);
-      expect(state.getCurrentIndex()).toBe(1);
-
-      vi.advanceTimersByTime(80); // Exactly at DEBOUNCE_DELAY
-
-      controller.handleWheel(60);
-      expect(state.getCurrentIndex()).toBe(2);
-    });
-  });
-
-  describe('Single Paragraph Edge Case', () => {
-    it('should handle single paragraph content', () => {
-      const singleState = new ReaderState(['Only one']);
-      const singleController = new ScrollController(singleState);
-
-      singleController.handleWheel(60);
-
-      let completed = false;
-      singleState.subscribe((i, t, r, c) => {
-        completed = c;
-      });
-
-      expect(completed).toBe(true);
-
-      singleController.destroy();
-    });
-  });
-
-  describe('Empty Content Edge Case', () => {
-    it('should handle empty content', () => {
-      const emptyState = new ReaderState([]);
-      const emptyController = new ScrollController(emptyState);
-
-      expect(() => {
-        emptyController.handleWheel(100);
-        emptyController.handleWheel(-100);
-      }).not.toThrow();
-
-      emptyController.destroy();
-    });
-  });
-
-  describe('Concurrent State Changes', () => {
-    it('should work with external state changes', () => {
-      controller.handleWheel(60); // Go to 1
-      expect(state.getCurrentIndex()).toBe(1);
-
-      state.goTo(5); // External jump
-
-      vi.advanceTimersByTime(100);
-
-      controller.handleWheel(60); // Should continue from new position
-      expect(state.getCurrentIndex()).toBe(6);
-    });
-
-    it('should work with external reset via setParagraphs', () => {
-      controller.handleWheel(60);
-      expect(state.getCurrentIndex()).toBe(1);
-
-      state.setParagraphs(['New 1', 'New 2', 'New 3']);
-      expect(state.getCurrentIndex()).toBe(0);
-
-      vi.advanceTimersByTime(100);
-
-      controller.handleWheel(60);
-      expect(state.getCurrentIndex()).toBe(1);
-    });
+  it('tells mouse wheels from trackpads elsewhere', () => {
+    expect(isWheelClick(wheel(100, -120), false)).toBe(true);
+    expect(isWheelClick(wheel(-66.67, 240), false)).toBe(true);
+    expect(isWheelClick(wheel(13.3, -16), false)).toBe(false);
+    expect(isWheelClick(wheel(100, 0), false)).toBe(false);
   });
 });

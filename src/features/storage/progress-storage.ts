@@ -129,36 +129,29 @@ export class ProgressStorage {
   }
 
   // Highlight notes functions
+  private static isSameHighlight(
+    a: Omit<HighlightNote, 'createdAt' | 'note'>,
+    b: Omit<HighlightNote, 'createdAt' | 'note'>
+  ): boolean {
+    return (
+      a.paragraphIndex === b.paragraphIndex &&
+      a.selectedText === b.selectedText &&
+      (a.before ?? '') === (b.before ?? '') &&
+      (a.after ?? '') === (b.after ?? '')
+    );
+  }
+
+  /** Add a highlight, or replace the note of the same one. The note may be empty. */
   public static async saveHighlightNote(
     url: string,
-    paragraphIndex: number,
-    selectedText: string,
-    note: string
+    highlight: Omit<HighlightNote, 'createdAt'>
   ): Promise<void> {
     const notes = await this.getHighlightNotes(url);
-    const existingIndex = notes.findIndex(
-      (n) => n.paragraphIndex === paragraphIndex && n.selectedText === selectedText
-    );
-
-    if (note.trim()) {
-      const highlightNote: HighlightNote = {
-        paragraphIndex,
-        selectedText,
-        note,
-        createdAt: Date.now(),
-      };
-      if (existingIndex >= 0) {
-        notes[existingIndex] = highlightNote;
-      } else {
-        notes.push(highlightNote);
-      }
-    } else if (existingIndex >= 0) {
-      // Empty note means delete
-      notes.splice(existingIndex, 1);
-    }
-
-    const key = `${this.NOTES_PREFIX}${url}`;
-    await browser.storage.local.set({ [key]: notes });
+    const saved: HighlightNote = { ...highlight, createdAt: Date.now() };
+    const existing = notes.findIndex((n) => this.isSameHighlight(n, highlight));
+    if (existing >= 0) notes[existing] = saved;
+    else notes.push(saved);
+    await browser.storage.local.set({ [`${this.NOTES_PREFIX}${url}`]: notes });
   }
 
   public static async getHighlightNotes(url: string): Promise<HighlightNote[]> {
@@ -169,13 +162,10 @@ export class ProgressStorage {
 
   public static async deleteHighlightNote(
     url: string,
-    paragraphIndex: number,
-    selectedText: string
+    highlight: Omit<HighlightNote, 'createdAt' | 'note'>
   ): Promise<void> {
     const notes = await this.getHighlightNotes(url);
-    const filtered = notes.filter(
-      (n) => !(n.paragraphIndex === paragraphIndex && n.selectedText === selectedText)
-    );
+    const filtered = notes.filter((n) => !this.isSameHighlight(n, highlight));
     const key = `${this.NOTES_PREFIX}${url}`;
     await browser.storage.local.set({ [key]: filtered });
   }

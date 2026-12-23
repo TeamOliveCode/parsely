@@ -1,5 +1,8 @@
+import { resolveFormulas } from './formula-resolver';
+import { FormulaTokens } from './formula-tokens';
 import { getInertDocument, parseHtmlInert, sanitizeReaderHtml, textWeight } from './html-utils';
 import { ImageResolver } from './image-resolver';
+import { mathExtraWeight } from './mathml';
 
 /**
  * Splits article HTML into "book pages": a heading together with the
@@ -46,6 +49,7 @@ export class SectionGrouper {
     if (!html || !html.trim()) return [];
 
     const root = parseHtmlInert(html);
+    resolveFormulas(root);
     const blocks: Block[] = [];
     this.collectBlocks(root, blocks);
 
@@ -97,11 +101,18 @@ export class SectionGrouper {
       } else if (tag === 'HR') {
         out.push({ kind: 'break' });
       } else if (tag === 'IMG') {
-        this.pushImage(el, '', out);
+        this.pushImage(el, null, out);
+      } else if (el.classList.contains('parsely-embed')) {
+        this.pushEmbed(el, out);
       } else if (tag === 'FIGURE' || tag === 'PICTURE') {
         if (el.querySelector('img')) {
-          const caption = el.querySelector('figcaption')?.textContent || '';
-          el.querySelectorAll('img').forEach((img) => this.pushImage(img, caption, out));
+          const isOwn = (part: Element) => !part.closest('.parsely-embed');
+          const images = Array.from(el.querySelectorAll('img')).filter(isOwn);
+          const caption = Array.from(el.querySelectorAll('figcaption')).find(isOwn) ?? null;
+          images.forEach((img) => this.pushImage(img, caption, out));
+          // Videos in the same figure come after its images
+          el.querySelectorAll('.parsely-embed').forEach((embed) => this.pushEmbed(embed, out));
+          if (images.length === 0 && caption) this.pushTextBlock(caption, out);
         } else {
           this.collectBlocks(el, out);
         }
@@ -133,14 +144,26 @@ export class SectionGrouper {
       textEl.querySelectorAll('img').forEach((img) => img.remove());
     }
     if ((textEl.textContent || '').trim()) out.push({ kind: 'text', el: textEl });
-    images.forEach((img) => this.pushImage(img, '', out));
+    images.forEach((img) => this.pushImage(img, null, out));
   }
 
-  private static pushImage(img: Element, caption: string, out: Block[]): void {
+  private static pushImage(img: Element, caption: Element | null, out: Block[]): void {
     const src = ImageResolver.pickFromAttributes(img);
     if (!src || ImageResolver.isDecorative(img)) return;
-    const html = ImageResolver.renderFigure(src, img.getAttribute('alt') || '', caption);
+    const html = ImageResolver.renderFigure(
+      src,
+      img.getAttribute('alt') || '',
+      caption?.textContent || '',
+      ImageResolver.captionHtml(caption)
+    );
     if (html) out.push({ kind: 'image', html });
+  }
+
+  /** Stand-in for a video or demo: a page of its own with a picture, else a line of text. */
+  private static pushEmbed(el: Element, out: Block[]): void {
+    if (el.querySelector('img'))
+      out.push({ kind: 'image', html: sanitizeReaderHtml(el.outerHTML) });
+    else out.push({ kind: 'text', el });
   }
 
   // ---------------------------------------------------------------------------
@@ -175,7 +198,7 @@ export class SectionGrouper {
       return [{ kind: 'image', html: block.html, weight: 0 }];
     }
     if (block.kind === 'list') {
-      const listWeight = this.weightOf(block.el.textContent || '');
+      const listWeight = this.weightOfElement(block.el);
       const items = Array.from(block.el.querySelectorAll(':scope > li'));
       if (listWeight + this.BLOCK_OVERHEAD * items.length <= maxWeight || items.length === 1) {
         return [this.contentUnit(block.el)];
@@ -204,14 +227,38 @@ export class SectionGrouper {
     return {
       kind: 'content',
       html,
-      weight: this.weightOf(el.textContent || '') + this.BLOCK_OVERHEAD,
+      weight: this.weightOfElement(el) + this.BLOCK_OVERHEAD,
     };
+  }
+
+  private static weightOfElement(el: Element): number {
+    let weight = this.weightOf(el.textContent || '');
+    el.querySelectorAll('math').forEach((math) => (weight += mathExtraWeight(math)));
+    return weight;
   }
 
   /** Split an over-long paragraph between sentences, keeping inline markup. */
   private static splitLongBlock(el: Element, maxWeight: number): Element[] {
+    if (this.weightOfElement(el) <= maxWeight) return [el];
+    if (!el.querySelector('math')) {
+      return this.splitBetweenSentences(el, maxWeight, (text) => this.weightOf(text));
+    }
+
+    // Formulas are swapped for tokens, so that no cut goes through one
+    const formulas = new FormulaTokens();
+    const copy = el.cloneNode(true) as Element;
+    formulas.replaceIn(copy, (math) => math.outerHTML);
+    const parts = this.splitBetweenSentences(copy, maxWeight, (text) => formulas.weigh(text));
+    parts.forEach((part) => (part.innerHTML = formulas.restore(part.innerHTML)));
+    return parts;
+  }
+
+  private static splitBetweenSentences(
+    el: Element,
+    maxWeight: number,
+    weigh: (text: string) => number
+  ): Element[] {
     const text = el.textContent || '';
-    if (this.weightOf(text) <= maxWeight) return [el];
 
     const cuts: number[] = [];
     const boundary = /[.!?。！？…]+["'”’)\]]*\s+/g;
@@ -220,7 +267,7 @@ export class SectionGrouper {
     let match: RegExpExecArray | null;
     while ((match = boundary.exec(text)) !== null) {
       const end = match.index + match[0].length;
-      if (lastBoundary > segmentStart && this.weightOf(text.slice(segmentStart, end)) > maxWeight) {
+      if (lastBoundary > segmentStart && weigh(text.slice(segmentStart, end)) > maxWeight) {
         cuts.push(lastBoundary);
         segmentStart = lastBoundary;
       }
@@ -229,7 +276,7 @@ export class SectionGrouper {
     if (
       lastBoundary > segmentStart &&
       lastBoundary < text.length &&
-      this.weightOf(text.slice(segmentStart)) > maxWeight
+      weigh(text.slice(segmentStart)) > maxWeight
     ) {
       cuts.push(lastBoundary);
     }

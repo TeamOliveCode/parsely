@@ -180,3 +180,45 @@ describe('SectionGrouper tables', () => {
     );
   });
 });
+
+describe('SectionGrouper formulas and embeds', () => {
+  const formula = '<math><mi>said. A! B? C</mi></math>';
+
+  it('keeps formulas inside their sentence', () => {
+    const html = `<h2>Title ${formula}</h2><p>Let ${formula} be known.</p>`;
+    expect(SectionGrouper.group(html)).toEqual([html]);
+  });
+
+  it('never cuts through a formula when it splits a long paragraph', () => {
+    const sentence = `Some words that come before ${formula} and some words that come after it. `;
+    const pages = SectionGrouper.group(`<p>${sentence.repeat(30)}</p>`, 400);
+    expect(pages.length).toBeGreaterThan(2);
+    expect(pages.join('').split(formula)).toHaveLength(31);
+    expect(pages.join('')).not.toMatch(/[\uE000-\uE0FF]/);
+  });
+
+  it('counts displayed formulas as several lines', () => {
+    const block = '<math display="block"><mi>x</mi></math>';
+    const paragraph = `<p>Text before the formula ${block} and after it.</p>`;
+    const plain = SectionGrouper.group('<p>Text before the formula x and after it.</p>'.repeat(20));
+    expect(SectionGrouper.group(paragraph.repeat(20)).length).toBeGreaterThan(plain.length);
+  });
+
+  it('keeps a formula in the caption of an image', () => {
+    const pages = SectionGrouper.group(
+      `<figure><img src="https://e.com/i.png"><figcaption>Plot of ${formula}</figcaption></figure>`
+    );
+    expect(pages[0]).toContain(`<figcaption>Plot of ${formula}</figcaption>`);
+  });
+
+  it('gives a video with a picture its own page and keeps other embeds in the text', () => {
+    const embed = (image: string) =>
+      `<figure class="parsely-embed">${image}<figcaption><a href="https://e.com/v">Open</a></figcaption></figure>`;
+    const text = '<p>Words around the embed.</p>';
+    const image = '<a href="https://e.com/v"><img src="https://e.com/p.jpg"></a>';
+    expect(SectionGrouper.group(text.repeat(5) + embed(image) + text)).toHaveLength(3);
+    const pages = SectionGrouper.group(text + embed('') + text);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toContain('class="parsely-embed"');
+  });
+});

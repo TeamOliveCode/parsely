@@ -57,7 +57,7 @@ export class SearchEngine {
               url: article.url,
               articleTitle: article.title,
               text: memo.text,
-              context: `Paragraph ${memo.paragraphIndex + 1}`,
+              context: `Page ${memo.paragraphIndex + 1}`,
               createdAt: memo.createdAt,
               paragraphIndex: memo.paragraphIndex,
             });
@@ -90,7 +90,7 @@ export class SearchEngine {
               url: article.url,
               articleTitle: article.title,
               text: bookmark.paragraphPreview,
-              context: `Paragraph ${bookmark.paragraphIndex + 1}`,
+              context: `Page ${bookmark.paragraphIndex + 1}`,
               createdAt: bookmark.createdAt,
               paragraphIndex: bookmark.paragraphIndex,
             });

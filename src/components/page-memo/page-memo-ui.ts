@@ -1,3 +1,8 @@
+import { DARK_TOKENS, MARK_STYLES, hasHangul, readingFont } from '../theme';
+
+const BUTTON_WIDTH = 84;
+const BUTTON_HEIGHT = 34;
+
 export class PageMemoUI {
   private container: HTMLElement;
   private shadowRoot: ShadowRoot;
@@ -28,133 +33,51 @@ export class PageMemoUI {
     const style = document.createElement('style');
     style.textContent = `
       :host { display: block; }
-
+      .page-memo-btn, .page-memo-modal { ${DARK_TOKENS} color: var(--text); font: 400 14px/1.45 var(--ui-font); }
+      button, textarea { font: inherit; color: inherit; }
+      button { border: 0; background: none; padding: 0; cursor: pointer; }
+      :focus-visible { outline: 2px solid var(--leaf); outline-offset: 3px; border-radius: 3px; }
+      ${MARK_STYLES}
       .page-memo-btn {
-        position: fixed;
-        width: 36px;
-        height: 36px;
-        border-radius: 50%;
-        background: #1a1a1a;
-        border: 2px solid #00ff9f;
-        color: #00ff9f;
-        font-size: 18px;
-        cursor: pointer;
-        display: none;
-        align-items: center;
-        justify-content: center;
-        pointer-events: auto;
-        z-index: 2147483646;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
-        transition: transform 0.15s ease, background 0.15s ease;
-        line-height: 1;
+        position: fixed; display: none; box-sizing: border-box; width: ${BUTTON_WIDTH}px; height: ${BUTTON_HEIGHT}px;
+        align-items: center; justify-content: center; pointer-events: auto; z-index: 2147483646;
+        background: var(--surface); border-radius: 4px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
       }
-      .page-memo-btn:hover {
-        background: #00ff9f;
-        color: #000;
-        transform: scale(1.1);
-      }
-      .page-memo-btn.visible {
-        display: flex;
-      }
-
+      .page-memo-btn:hover { background: #343935; }
+      .page-memo-btn.visible { display: flex; }
       .page-memo-modal {
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100vw;
-        height: 100vh;
-        background: rgba(0, 0, 0, 0.5);
-        display: none;
-        align-items: center;
-        justify-content: center;
-        pointer-events: auto;
-        z-index: 2147483646;
+        position: fixed; inset: 0; width: 100vw; height: 100vh; display: none;
+        align-items: center; justify-content: center; pointer-events: auto; z-index: 2147483646;
+        background: rgba(0, 0, 0, 0.45);
       }
-      .page-memo-modal.visible {
-        display: flex;
-      }
-
+      .page-memo-modal.visible { display: flex; }
       .modal-content {
-        background: #1a1a1a;
-        border-radius: 12px;
-        padding: 24px;
-        width: 90%;
-        max-width: 500px;
-        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        box-sizing: border-box; width: calc(100% - 48px); max-width: 460px; padding: 24px;
+        background: var(--surface); border-radius: 8px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
       }
-
       .preview-text {
-        background: rgba(255, 213, 0, 0.15);
-        padding: 12px 14px;
-        border-left: 3px solid #ffd500;
-        border-radius: 0 8px 8px 0;
-        font-size: 0.9rem;
-        font-style: italic;
-        color: #e0e0e0;
-        line-height: 1.5;
-        margin-bottom: 16px;
-        max-height: 120px;
-        overflow-y: auto;
-        word-break: break-word;
+        margin-bottom: 18px; max-height: 130px; overflow-y: auto;
+        font: 400 17px/1.75 'Charter', 'Georgia', serif; word-break: keep-all; overflow-wrap: break-word;
       }
-
       .memo-textarea {
-        width: 100%;
-        min-height: 100px;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        border-radius: 8px;
-        padding: 12px;
-        color: #e0e0e0;
-        font-size: 0.95rem;
-        font-family: inherit;
-        resize: vertical;
-        outline: none;
-        box-sizing: border-box;
-        transition: border-color 0.2s ease;
+        display: block; width: 100%; height: 104px; box-sizing: border-box; padding: 11px 13px;
+        font-size: 15px; line-height: 1.6; resize: vertical;
+        background: var(--field); border: 1px solid transparent; border-radius: 4px;
       }
-      .memo-textarea:focus {
-        border-color: #ffd500;
-      }
-
-      .modal-actions {
-        display: flex;
-        justify-content: flex-end;
-        gap: 8px;
-        margin-top: 16px;
-      }
-
-      .btn {
-        padding: 10px 20px;
-        border: none;
-        border-radius: 8px;
-        font-size: 0.9rem;
-        cursor: pointer;
-        font-weight: 500;
-        transition: all 0.2s ease;
-      }
-      .btn-cancel {
-        background: rgba(255, 255, 255, 0.1);
-        color: #fff;
-      }
-      .btn-cancel:hover {
-        background: rgba(255, 255, 255, 0.2);
-      }
-      .btn-save {
-        background: #00ff9f;
-        color: #000;
-      }
-      .btn-save:hover {
-        background: #33ffb3;
-      }
+      .memo-textarea:focus { outline: none; border-color: var(--text-faint); }
+      .memo-textarea::placeholder { color: var(--text-faint); opacity: 1; }
+      .modal-actions { display: flex; justify-content: flex-end; align-items: center; gap: 20px; margin-top: 18px; }
+      .btn-cancel { color: var(--text-soft); }
+      .btn-cancel:hover { color: var(--text); }
+      .btn-save { padding: 8px 16px; border-radius: 4px; background: var(--text); color: #23261f; font-weight: 600; }
+      .btn-save:hover { background: #fff; }
     `;
     this.shadowRoot.appendChild(style);
 
     // Floating button
     const btn = document.createElement('button');
     btn.className = 'page-memo-btn';
-    btn.innerHTML = '✎';
+    btn.textContent = 'Add memo';
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.openModal();
@@ -167,11 +90,11 @@ export class PageMemoUI {
     modal.className = 'page-memo-modal';
     modal.innerHTML = `
       <div class="modal-content">
-        <div class="preview-text"></div>
-        <textarea class="memo-textarea" placeholder="Add your note..."></textarea>
+        <div class="preview-text"><mark></mark></div>
+        <textarea class="memo-textarea" placeholder="Add a note (optional)"></textarea>
         <div class="modal-actions">
           <button class="btn btn-cancel">Cancel</button>
-          <button class="btn btn-save">Save</button>
+          <button class="btn btn-save">Save memo</button>
         </div>
       </div>
     `;
@@ -229,7 +152,7 @@ export class PageMemoUI {
         this.selectedText = text;
         const range = selection.getRangeAt(0);
         const rect = range.getBoundingClientRect();
-        this.showButton(rect.left + rect.width / 2 - 18, rect.bottom + 8);
+        this.showButton(rect.left + rect.width / 2 - BUTTON_WIDTH / 2, rect.bottom + 8);
       } else {
         this.hideButton();
       }
@@ -239,8 +162,8 @@ export class PageMemoUI {
   private showButton(x: number, y: number) {
     if (!this.floatingBtn) return;
     // Ensure button stays within viewport
-    const clampedX = Math.max(8, Math.min(x, window.innerWidth - 44));
-    const clampedY = Math.max(8, Math.min(y, window.innerHeight - 44));
+    const clampedX = Math.max(8, Math.min(x, window.innerWidth - BUTTON_WIDTH - 8));
+    const clampedY = Math.max(8, Math.min(y, window.innerHeight - BUTTON_HEIGHT - 8));
     this.floatingBtn.style.left = `${clampedX}px`;
     this.floatingBtn.style.top = `${clampedY}px`;
     this.floatingBtn.classList.add('visible');
@@ -253,9 +176,12 @@ export class PageMemoUI {
   private openModal() {
     if (!this.modalEl) return;
     this.hideButton();
-    const preview = this.modalEl.querySelector('.preview-text') as HTMLElement;
+    const preview = this.modalEl.querySelector('.preview-text mark') as HTMLElement;
     const textarea = this.modalEl.querySelector('.memo-textarea') as HTMLTextAreaElement;
-    if (preview) preview.textContent = this.selectedText;
+    if (preview) {
+      preview.textContent = this.selectedText;
+      preview.style.fontFamily = readingFont(hasHangul(this.selectedText));
+    }
     if (textarea) {
       textarea.value = '';
       setTimeout(() => textarea.focus(), 50);

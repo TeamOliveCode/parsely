@@ -1,7 +1,7 @@
 import { ReaderUI } from '../components/reader/reader-ui';
 import { SourceHighlighter } from '../components/reader/source-highlighter';
 import { PageMemoUI } from '../components/page-memo/page-memo-ui';
-import { ArticleExtractor } from '../core/extraction/article-extractor';
+import { findSelection, loadArticleSource, selectionHtml } from '../core/extraction/article-source';
 import { Serializer } from '../core/extraction/serializer';
 import { SectionGrouper } from '../core/extraction/section-grouper';
 import { htmlToPlainText } from '../core/extraction/html-utils';
@@ -102,17 +102,32 @@ export default defineContentScript({
           // Unmount page memos when reader opens
           pageMemoUI?.unmount();
           pageMemoUI = null;
-          reader = new ReaderUI();
-          highlighter = new SourceHighlighter();
-
-          // Mount highlighter first (behind the overlay)
-          highlighter.mount();
+          const opened = new ReaderUI();
+          reader = opened;
           reader.mount();
           reader.setVisible(true);
 
-          const article = ArticleExtractor.extract(document);
-          if (article) {
-            const currentUrl = window.location.href;
+          // Handle exit from ESC key inside ReaderUI
+          reader.onExitRequested(() => {
+            if (unsubscribe) unsubscribe();
+            highlighter?.unmount();
+            highlighter = null;
+            reader?.unmount();
+            reader = null;
+          });
+
+          // The article may be in a frame that is still loading
+          const loadingTimer = setTimeout(() => opened.showLoading(), 400);
+          const source = await loadArticleSource();
+          clearTimeout(loadingTimer);
+          if (reader !== opened) return; // Closed while waiting
+
+          // Draws in the document the article was found in
+          highlighter = new SourceHighlighter(source?.doc);
+          highlighter.mount();
+
+          if (source) {
+            const { article, url: currentUrl } = source;
             const articleTitle = article.title;
             const savedIndex = await ProgressStorage.getProgress(currentUrl);
             const savedAnchor = await safeStorageOp(
@@ -164,8 +179,7 @@ export default defineContentScript({
             if (savedIndex !== null && savedAnchor) {
               startingIndex = findPageIndex(paragraphs, savedAnchor, savedIndex) ?? savedIndex;
             }
-            const selection = window.getSelection();
-            const selectedText = selection?.toString().trim();
+            const selectedText = source.doc.getSelection()?.toString().trim();
             if (selectedText && selectedText.length > 0) {
               const selectionIndex =
                 highlighter.findParagraphBySelection(selectedText) ??
@@ -343,20 +357,28 @@ export default defineContentScript({
               return result;
             });
 
-            // Setup highlight note callback
-            reader.onHighlightNote(async (paragraphIndex, selectedText, note) => {
-              await safeStorageOp(
-                () =>
-                  ProgressStorage.saveHighlightNote(currentUrl, paragraphIndex, selectedText, note),
-                undefined
-              );
-              // Refresh notes list and article index
+            // Setup highlight callbacks
+            const refreshHighlights = async () => {
               await refreshLists();
               await safeStorageOp(
                 () => ProgressStorage.refreshArticleEntryCounts(currentUrl),
                 undefined
               );
+            };
+            reader.onHighlightNote(async (highlight) => {
+              await safeStorageOp(
+                () => ProgressStorage.saveHighlightNote(currentUrl, highlight),
+                undefined
+              );
+              await refreshHighlights();
               AnalyticsTracker.trackFeature('highlight_note');
+            });
+            reader.onHighlightDelete(async (highlight) => {
+              await safeStorageOp(
+                () => ProgressStorage.deleteHighlightNote(currentUrl, highlight),
+                undefined
+              );
+              await refreshHighlights();
             });
 
             // Setup go to paragraph callback. The hint (bookmark preview / noted text)
@@ -366,14 +388,15 @@ export default defineContentScript({
               state.goTo(target ?? index);
             });
 
-            // Re-split the article when the page unit changes, staying on the same passage
-            // Re-split the article, staying on the same passage
-            const resplit = async () => {
+            // Re-split the article, staying on the same passage. `returnTo` is a page to
+            // go back to, used only if the new split still has it at that index.
+            const resplit = async (returnTo?: { index: number; page: string }) => {
               if (!reader) return;
               const nextPages = splitArticle(article.content, pageUnit, reader.getPageCapacity());
               if (nextPages.length === 0) return;
               // By text; pages with little text (images, short headings) by position
               const nextIndex =
+                (returnTo && nextPages[returnTo.index] === returnTo.page ? returnTo.index : null) ??
                 findPageIndex(nextPages, state.getCurrentText()) ??
                 findPageByPosition(paragraphs, state.getCurrentIndex(), nextPages);
               const unchanged =
@@ -399,9 +422,18 @@ export default defineContentScript({
               );
             };
 
+            // Where the last unit switch left from and landed. A section page covers many
+            // paragraphs, so switching to it and straight back returns to the exact one.
+            let lastSwitch: { index: number; page: string; landedOn: string } | null = null;
+
             reader.onPageUnitChange(async (unit) => {
+              const from = { index: state.getCurrentIndex(), page: state.getCurrentText() };
+              const returnTo = lastSwitch?.landedOn === from.page ? lastSwitch : undefined;
               pageUnit = unit;
-              await resplit();
+              const done = resplit(returnTo);
+              // The state has moved by now; only the storage updates are still pending
+              lastSwitch = { ...from, landedOn: state.getCurrentText() };
+              await done;
               await safeStorageOp(
                 () => ProgressStorage.savePreferences({ pageUnit: unit }),
                 undefined
@@ -501,27 +533,17 @@ export default defineContentScript({
               }
             }, 1000);
           }
-
-          // Handle exit from ESC key inside ReaderUI
-          reader.onExitRequested(() => {
-            if (unsubscribe) unsubscribe();
-            highlighter?.unmount();
-            highlighter = null;
-            reader?.unmount();
-            reader = null;
-          });
         }
       }
 
       // Handle reading selected text from context menu
       if (message.type === 'READ_SELECTION') {
-        // Get selection from the page
-        const selection = window.getSelection();
-        if (!selection || selection.rangeCount === 0) {
+        // Get selection from the page, or from the frame it was made in
+        const selection = findSelection();
+        if (!selection) {
           return;
         }
 
-        const range = selection.getRangeAt(0);
         const selectedText = selection.toString().trim();
 
         if (!selectedText) {
@@ -541,11 +563,7 @@ export default defineContentScript({
         let paragraphs: string[] = [];
 
         try {
-          // Clone the range contents to get the HTML
-          const fragment = range.cloneContents();
-          const tempDiv = document.createElement('div');
-          tempDiv.appendChild(fragment);
-          const html = tempDiv.innerHTML;
+          const html = selectionHtml(selection);
 
           // Try Serializer first (HTML-aware paragraphing)
           if (html && html.trim()) {

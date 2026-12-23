@@ -31,8 +31,11 @@ export interface Bookmark {
 export interface HighlightNote {
   paragraphIndex: number;
   selectedText: string;
-  note: string;
+  note: string; // empty: highlighted without a note
   createdAt: number;
+  // Text around the words, to find them again (see highlight-locator)
+  before?: string;
+  after?: string;
 }
 
 // How article content is split into reader pages
@@ -123,11 +126,9 @@ export type ParagraphSpacingChangeCallback = (spacing: 0 | 1 | 2) => void;
 export type EmailSubscribeCallback = (
   email: string
 ) => Promise<{ success: boolean; message: string }>;
-export type HighlightNoteCallback = (
-  paragraphIndex: number,
-  selectedText: string,
-  note: string
-) => void;
+// Add a highlight, or change the note of an existing one
+export type HighlightNoteCallback = (highlight: Omit<HighlightNote, 'createdAt'>) => void;
+export type HighlightDeleteCallback = (highlight: HighlightNote) => void;
 // hintText: text the target page should contain (bookmark preview, noted text),
 // used to relocate the page if the split changed since it was saved
 export type GoToParagraphCallback = (paragraphIndex: number, hintText?: string) => void;

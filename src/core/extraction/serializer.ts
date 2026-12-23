@@ -1,4 +1,6 @@
-import { parseHtmlInert, textWeight } from './html-utils';
+import { resolveFormulas } from './formula-resolver';
+import { FormulaTokens } from './formula-tokens';
+import { parseHtmlInert, sanitizeReaderHtml } from './html-utils';
 import { ImageResolver } from './image-resolver';
 
 export class Serializer {
@@ -25,8 +27,18 @@ export class Serializer {
   private static readonly IMAGE_MARKER = '\uE008';
   private static readonly IMAGE_SEPARATOR = '\uE009';
 
+  // Marker for a quote, code block or table kept as markup: MARKER html MARKER (URI-encoded)
+  private static readonly BLOCK_MARKER = '\uE00A';
+
+  private static readonly EQUATION_NUMBER =
+    /^[([]?(eq(uation|n)?\.?\s*)?\d+([.-]\d+)*[a-z]?[)\]]?$/i;
+
+  // Formulas of the text being serialized, out of reach of the clean-up below
+  private static formulas = new FormulaTokens();
+
   public static serialize(html: string): string[] {
     if (!html) return [];
+    this.formulas = new FormulaTokens();
 
     // Preprocess HTML to normalize paragraph breaks and preserve links
     const normalizedHtml = this.preprocessHtml(html);
@@ -49,7 +61,7 @@ export class Serializer {
     const normalized = this.normalizeParagraphs(fixedBlocks);
 
     // Convert link markers back to HTML
-    return normalized.map((p) => this.restoreLinks(p));
+    return normalized.map((p) => this.formulas.restore(this.restoreLinks(p)));
   }
 
   /**
@@ -67,13 +79,21 @@ export class Serializer {
         const tagName = el.tagName.toLowerCase();
 
         if (tagName === 'img') {
-          result += this.imageToken(el, '');
+          result += this.imageToken(el, null);
         } else if (tagName === 'figure' && el.querySelector('img')) {
           // Figure: its image(s) with the caption, as one image paragraph
-          const caption = el.querySelector('figcaption')?.textContent || '';
+          const caption = el.querySelector('figcaption');
           el.querySelectorAll('img').forEach((img) => {
             result += this.imageToken(img, caption);
           });
+          // A video or table in the same figure has already become a token
+          const block = new RegExp(
+            `${this.BLOCK_MARKER}[^${this.BLOCK_MARKER}]*${this.BLOCK_MARKER}`,
+            'g'
+          );
+          for (const token of (el.textContent || '').match(block) ?? []) {
+            result += `${this.PARA_MARKER}${token}${this.PARA_MARKER}`;
+          }
         } else if (tagName === 'a' && el.querySelector('img')) {
           // Linked image: keep the image, drop the link wrapper
           el.childNodes.forEach((child) => processNode(child));
@@ -91,8 +111,8 @@ export class Serializer {
           }
         } else if (tagName === 'br') {
           result += '\n';
-        } else if (tagName === 'script' || tagName === 'style' || tagName === 'noscript') {
-          // Skip these elements
+        } else if (['script', 'style', 'noscript', 'svg'].includes(tagName)) {
+          // Skip these elements. The words in a drawing (axis labels) mean nothing without it
         } else {
           el.childNodes.forEach((child) => processNode(child));
         }
@@ -107,20 +127,74 @@ export class Serializer {
    * Placeholder for an image, kept as its own paragraph until rendering.
    * Parts are fully percent-encoded so later text clean-up can't alter them.
    */
-  private static imageToken(img: Element, caption: string): string {
+  private static imageToken(img: Element, caption: Element | null): string {
     if (ImageResolver.isDecorative(img)) {
       const alt = (img.getAttribute('alt') || '').trim();
       return alt.length > 0 && alt.length <= 4 ? alt : '';
     }
     const src = ImageResolver.pickFromAttributes(img);
     if (!src) return '';
-    const encode = (value: string) =>
-      encodeURIComponent(value.replace(/\s+/g, ' ').trim()).replace(
-        /[!'()*.~-]/g,
-        (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()
-      );
-    const parts = [src, img.getAttribute('alt') || '', caption].map(encode);
+    // The caption is a block of its own, so it has paragraph marks around it by now
+    const unmarked = (text = '') => text.replace(/[\uE000-\uE004]+/g, ' ');
+    const captionText = this.formulas.visibleText(unmarked(caption?.textContent ?? ''));
+    const captionHtml = this.formulas.restore(unmarked(caption?.innerHTML));
+    const parts = [
+      src,
+      img.getAttribute('alt') || '',
+      captionText,
+      captionHtml.includes('<math') ? captionHtml : '',
+    ].map((value) => this.encodePart(value.replace(/\s+/g, ' ').trim()));
     return `${this.PARA_MARKER}${this.IMAGE_MARKER}${parts.join(this.IMAGE_SEPARATOR)}${this.IMAGE_MARKER}${this.PARA_MARKER}`;
+  }
+
+  private static encodePart(value: string): string {
+    return encodeURIComponent(value).replace(
+      /[!'()*.~-]/g,
+      (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()
+    );
+  }
+
+  /**
+   * Replace quotes, code blocks and tables with tokens, so the text clean-up below
+   * can't join their lines and cells together. Each becomes a page of its own.
+   */
+  private static protectBlocks(container: HTMLElement): void {
+    container.querySelectorAll('pre, table, blockquote, .parsely-embed').forEach((el) => {
+      if (!container.contains(el)) return; // inside a block already replaced
+      // Tables used for page layout and quotes with media are read as running text
+      if (el.tagName === 'TABLE' && el.querySelector('p, table, ul, ol, pre, blockquote, img'))
+        return;
+      if (el.tagName === 'BLOCKQUOTE' && el.querySelector('img, table')) return;
+      const tokens = this.blockParts(el).map(
+        (html) =>
+          `${this.PARA_MARKER}${this.BLOCK_MARKER}${this.encodePart(html)}${this.BLOCK_MARKER}${this.PARA_MARKER}`
+      );
+      el.replaceWith(el.ownerDocument.createTextNode(tokens.join('')));
+    });
+  }
+
+  private static blockParts(el: Element): string[] {
+    if (el.classList.contains('parsely-embed')) return [sanitizeReaderHtml(el.outerHTML)];
+    const hasText = (node: Element) => (node.textContent || '').trim().length > 0;
+    if (!hasText(el)) return [];
+    if (el.tagName === 'TABLE') {
+      return [`<div class="parsely-table">${sanitizeReaderHtml(el.outerHTML)}</div>`];
+    }
+    // A long quotation of several paragraphs: one page each
+    const paragraphs = Array.from(el.children).filter(hasText);
+    if (
+      el.tagName === 'BLOCKQUOTE' &&
+      paragraphs.length > 1 &&
+      paragraphs.every((child) => child.tagName === 'P') &&
+      this.formulas.weigh(el.textContent || '') > this.MAX_PARAGRAPH_LENGTH
+    ) {
+      return paragraphs.map((p) => `<blockquote>${sanitizeReaderHtml(p.outerHTML)}</blockquote>`);
+    }
+    return [sanitizeReaderHtml(el.outerHTML)];
+  }
+
+  private static isBlock(text: string): boolean {
+    return text.startsWith(this.BLOCK_MARKER) && text.endsWith(this.BLOCK_MARKER);
   }
 
   private static isImage(text: string): boolean {
@@ -128,7 +202,7 @@ export class Serializer {
   }
 
   private static renderImage(text: string): string {
-    const [src = '', alt = '', caption = ''] = text
+    const [src = '', alt = '', caption = '', captionHtml = ''] = text
       .slice(this.IMAGE_MARKER.length, -this.IMAGE_MARKER.length)
       .split(this.IMAGE_SEPARATOR)
       .map((part) => {
@@ -138,7 +212,7 @@ export class Serializer {
           return '';
         }
       });
-    return ImageResolver.renderFigure(src, alt, caption);
+    return ImageResolver.renderFigure(src, alt, caption, captionHtml);
   }
 
   /**
@@ -432,6 +506,9 @@ export class Serializer {
   private static preprocessHtml(html: string): string {
     // First, process ordered lists using DOM to get correct numbering
     const temp = parseHtmlInert(html);
+    resolveFormulas(temp);
+    this.protectBlocks(temp);
+    this.formulas.replaceIn(temp, (math) => math.outerHTML);
     this.processOrderedLists(temp);
     let processed = temp.innerHTML;
 
@@ -462,6 +539,8 @@ export class Serializer {
       'dd',
       'table',
       'tr',
+      'td',
+      'th',
     ];
 
     // Heading tags - mark content so it won't be merged
@@ -617,9 +696,12 @@ export class Serializer {
   private static normalizeParagraphs(paragraphs: string[]): string[] {
     const result: string[] = [];
     let buffer = '';
+    // How many paragraphs there were after the last one of running text or a list item
+    let lastText = -1;
+    let lastFormula = -1;
 
     for (let i = 0; i < paragraphs.length; i++) {
-      const para = paragraphs[i];
+      let para = paragraphs[i];
 
       // Images are always a paragraph of their own
       if (this.isImage(para)) {
@@ -632,6 +714,18 @@ export class Serializer {
         continue;
       }
 
+      // Quotes, code and tables too, with their markup
+      if (this.isBlock(para)) {
+        if (buffer.trim()) {
+          result.push(buffer);
+          buffer = '';
+        }
+        result.push(
+          decodeURIComponent(para.slice(this.BLOCK_MARKER.length, -this.BLOCK_MARKER.length))
+        );
+        continue;
+      }
+
       // Headings should never be merged - flush buffer and add heading separately
       if (this.isHeading(para)) {
         // Flush any existing buffer first
@@ -640,7 +734,7 @@ export class Serializer {
           buffer = '';
         }
         // Add heading as its own paragraph
-        result.push(this.cleanHeadingMarkers(para));
+        result.push(this.cleanItemEnd(this.cleanHeadingMarkers(para)));
         continue;
       }
 
@@ -655,6 +749,7 @@ export class Serializer {
         const [num, cleanedItem] = this.cleanOrderedListMarkers(para);
         if (cleanedItem) {
           result.push(`${num}. ${cleanedItem}`);
+          lastText = result.length;
         }
         continue;
       }
@@ -670,12 +765,38 @@ export class Serializer {
         const cleanedItem = this.cleanListItemMarkers(para);
         if (cleanedItem) {
           result.push('• ' + cleanedItem);
+          lastText = result.length;
         }
         continue;
       }
 
+      // The end of a list item that held several blocks still has its closing marker
+      para = this.cleanItemEnd(para);
+      if (!para) continue;
+
+      // A displayed formula stays with the text that leads up to it ("is defined as")
+      if (this.formulas.isOnlyFormulas(para)) {
+        const lead = buffer || (lastText === result.length ? (result.pop() ?? '') : '');
+        buffer = '';
+        if (lead && this.weigh(lead) + this.weigh(para) <= this.MAX_PARAGRAPH_LENGTH) {
+          result.push(`${lead}<br>${para}`);
+        } else {
+          if (lead) result.push(lead);
+          result.push(para);
+        }
+        lastText = lastFormula = result.length;
+        continue;
+      }
+
+      // Its number ("(3)", "Eq. 1") stays with a displayed formula
+      if (!buffer && lastFormula === result.length && this.EQUATION_NUMBER.test(para)) {
+        result.push(`${result.pop()} ${para}`);
+        continue;
+      }
+
       // Skip very short fragments that look like headers or labels
-      if (para.length < this.MIN_PARAGRAPH_LENGTH && !this.looksLikeCompleteSentence(para)) {
+      const length = this.formulas.visibleText(para).length;
+      if (length < this.MIN_PARAGRAPH_LENGTH && !this.looksLikeCompleteSentence(para)) {
         // Try to merge with next paragraph if it exists
         if (buffer) {
           buffer += ' ' + para;
@@ -692,14 +813,17 @@ export class Serializer {
           // Merge short segments
           buffer = combined;
         } else {
-          // Flush buffer, start new one with current para
+          // Flush buffer, start new one with current para. A fragment too short to stand
+          // alone opens the paragraph it came before.
           if (
-            buffer.length >= this.MIN_PARAGRAPH_LENGTH ||
+            this.formulas.visibleText(buffer).length >= this.MIN_PARAGRAPH_LENGTH ||
             this.looksLikeCompleteSentence(buffer)
           ) {
             result.push(buffer);
+            buffer = para;
+          } else {
+            buffer = combined;
           }
-          buffer = para;
         }
       } else {
         buffer = para;
@@ -708,18 +832,19 @@ export class Serializer {
       // Check if buffer is complete (ends with punctuation, is long enough, etc.)
       if (this.isCompleteParagraph(buffer)) {
         // Handle very long paragraphs by splitting at sentence boundaries
-        if (textWeight(buffer) > this.MAX_PARAGRAPH_LENGTH) {
+        if (this.weigh(buffer) > this.MAX_PARAGRAPH_LENGTH) {
           result.push(...this.splitLongParagraph(buffer));
         } else {
           result.push(buffer);
         }
+        lastText = result.length;
         buffer = '';
       }
     }
 
     // Don't forget remaining buffer
     if (buffer.trim()) {
-      if (textWeight(buffer) > this.MAX_PARAGRAPH_LENGTH) {
+      if (this.weigh(buffer) > this.MAX_PARAGRAPH_LENGTH) {
         result.push(...this.splitLongParagraph(buffer));
       } else {
         result.push(buffer);
@@ -727,6 +852,16 @@ export class Serializer {
     }
 
     return result.filter((p) => p.length > 0);
+  }
+
+  private static weigh(text: string): number {
+    return this.formulas.weigh(text);
+  }
+
+  private static cleanItemEnd(text: string): string {
+    return text
+      .replace(new RegExp(`[${this.LIST_ITEM_MARKER}${this.ORDERED_LIST_MARKER}]`, 'g'), '')
+      .trim();
   }
 
   /**
@@ -786,7 +921,7 @@ export class Serializer {
     // A sentence ends at . ! ? followed by space and the start of a new sentence
     // (capital letter, digit, Hangul, kana/CJK, opening quote), or at a CJK full stop.
     const sentencePattern =
-      /([.!?]["'"»)\]]?)(\s*\[\d+\])*\s+(?=[A-Z0-9\u3131-\u318E\uAC00-\uD7A3\u3040-\u30FF\u4E00-\u9FFF"'“‘(])|[。！？]["'”’」』)]?/g;
+      /([.!?]["'"»)\]]?)(\s*\[\d+\])*\s+(?=[A-Z0-9\u3131-\u318E\uAC00-\uD7A3\u3040-\u30FF\u4E00-\u9FFF\uE00B"'“‘(])|[。！？]["'”’」』)]?/g;
     const sentences: string[] = [];
     let lastIndex = 0;
     let match;
@@ -809,7 +944,7 @@ export class Serializer {
     }
 
     // If no sentence boundaries found, try semicolon splitting for very long paragraphs
-    if (sentences.length <= 1 && textWeight(text) > this.MAX_PARAGRAPH_LENGTH) {
+    if (sentences.length <= 1 && this.weigh(text) > this.MAX_PARAGRAPH_LENGTH) {
       return this.splitAtSemicolons(text);
     }
 
@@ -823,7 +958,7 @@ export class Serializer {
     for (const sentence of sentences) {
       if (buffer) {
         const combined = buffer + ' ' + sentence;
-        if (textWeight(combined) <= this.MAX_PARAGRAPH_LENGTH) {
+        if (this.weigh(combined) <= this.MAX_PARAGRAPH_LENGTH) {
           buffer = combined;
         } else {
           result.push(buffer);
@@ -857,7 +992,7 @@ export class Serializer {
       const part = parts[i] + (i < parts.length - 1 ? ';' : '');
       if (buffer) {
         const combined = buffer + ' ' + part;
-        if (textWeight(combined) <= this.MAX_PARAGRAPH_LENGTH) {
+        if (this.weigh(combined) <= this.MAX_PARAGRAPH_LENGTH) {
           buffer = combined;
         } else {
           result.push(buffer);

@@ -1,6 +1,7 @@
 import { SearchEngine } from '../../features/search/search-engine';
 import { MarkdownExporter } from '../../features/export/markdown-exporter';
 import type { ArticleEntry, SearchResult, DashboardFilters } from '../../types';
+import { MARK_STYLES, UI_FONT, hasHangul, readingFont } from '../theme';
 
 export class DashboardUI {
   private root: HTMLElement;
@@ -34,42 +35,34 @@ export class DashboardUI {
     wrapper.className = 'dashboard';
     wrapper.innerHTML = `
       <header class="dashboard-header">
-        <div class="header-left">
-          <h1 class="logo">Parsely</h1>
-          <span class="subtitle">Thought Collection</span>
-        </div>
-        <div class="header-right">
-          <div class="search-container">
-            <input type="text" class="search-input" placeholder="Search thoughts..." />
-          </div>
-        </div>
+        <h1><img src="${browser.runtime.getURL('/icon/48.png')}" alt="" width="24" height="24" />Parsely</h1>
+        <input type="search" class="search-input" placeholder="Search memos, highlights and bookmarks" aria-label="Search" />
       </header>
 
       <div class="filters-bar">
         <div class="filter-types">
           <button class="filter-btn active" data-type="">All</button>
           <button class="filter-btn" data-type="memo">Memos</button>
-          <button class="filter-btn" data-type="note">Notes</button>
+          <button class="filter-btn" data-type="note">Highlights</button>
           <button class="filter-btn" data-type="bookmark">Bookmarks</button>
-          <button class="filter-btn" data-type="page_memo">Page Memos</button>
+          <button class="filter-btn" data-type="page_memo">Page memos</button>
         </div>
         <div class="filter-actions">
-          <select class="date-filter">
+          <select class="date-filter" aria-label="Period">
             <option value="all">All time</option>
             <option value="7">Last 7 days</option>
             <option value="30">Last 30 days</option>
             <option value="90">Last 90 days</option>
           </select>
-          <button class="export-btn" title="Export to Markdown">Export</button>
+          <button class="export-btn" title="Save what is listed here as a Markdown file">Export Markdown</button>
         </div>
       </div>
 
       <div class="articles-container"></div>
 
       <div class="empty-state" style="display: none;">
-        <div class="empty-icon">📝</div>
-        <h3>No thoughts yet</h3>
-        <p>Open any article with Parsely and start adding memos, notes, and bookmarks.</p>
+        <h3>Nothing saved yet</h3>
+        <p>Open an article with Parsely. Memos, highlights and bookmarks you add while reading are kept here.</p>
       </div>
     `;
 
@@ -195,9 +188,9 @@ export class DashboardUI {
 
     if (hasActiveSearch && this.articleDataCache.size === 0) {
       container.innerHTML = '';
-      emptyState.style.display = 'flex';
-      emptyState.querySelector('h3')!.textContent = 'No results found';
-      emptyState.querySelector('p')!.textContent = 'Try different search terms or filters.';
+      emptyState.style.display = 'block';
+      emptyState.querySelector('h3')!.textContent = 'No matches';
+      emptyState.querySelector('p')!.textContent = 'Try another word, or a wider period.';
       return;
     }
 
@@ -218,14 +211,14 @@ export class DashboardUI {
 
     if (articlesToShow.length === 0) {
       container.innerHTML = '';
-      emptyState.style.display = 'flex';
+      emptyState.style.display = 'block';
       if (this.articleIndex.length === 0) {
-        emptyState.querySelector('h3')!.textContent = 'No thoughts yet';
+        emptyState.querySelector('h3')!.textContent = 'Nothing saved yet';
         emptyState.querySelector('p')!.textContent =
-          'Open any article with Parsely and start adding memos, notes, and bookmarks.';
+          'Open an article with Parsely. Memos, highlights and bookmarks you add while reading are kept here.';
       } else {
-        emptyState.querySelector('h3')!.textContent = 'No results found';
-        emptyState.querySelector('p')!.textContent = 'Try different search terms or filters.';
+        emptyState.querySelector('h3')!.textContent = 'No matches';
+        emptyState.querySelector('p')!.textContent = 'Try another word, or a wider period.';
       }
       return;
     }
@@ -263,21 +256,19 @@ export class DashboardUI {
     if (article.bookmarkCount > 0)
       counts.push(`${article.bookmarkCount} bookmark${article.bookmarkCount > 1 ? 's' : ''}`);
     if (article.noteCount > 0)
-      counts.push(`${article.noteCount} note${article.noteCount > 1 ? 's' : ''}`);
+      counts.push(`${article.noteCount} highlight${article.noteCount > 1 ? 's' : ''}`);
 
     card.innerHTML = `
       <div class="card-header">
+        <button class="card-title" aria-expanded="${isExpanded}">${this.escapeHtml(article.title || 'Untitled')}</button>
         <div class="card-meta">
           <span class="card-site">${this.escapeHtml(siteName)}</span>
-          <span class="card-date">${date}</span>
-        </div>
-        <div class="card-title">${this.escapeHtml(article.title || 'Untitled')}</div>
-        <div class="card-footer">
-          <span class="card-counts">${counts.join(' · ') || 'No annotations'}</span>
-          <div class="card-actions">
-            <button class="card-btn open-btn" title="Open in Parsely">Open in Parsely</button>
-            <a class="card-btn link-btn" href="${this.escapeHtml(article.url)}" target="_blank" rel="noopener" title="Open original">Link ↗</a>
-          </div>
+          <span>${date}</span>
+          <span>${counts.join(', ')}</span>
+          <span class="card-actions">
+            <button class="card-btn open-btn">Read in Parsely</button>
+            <a class="card-btn link-btn" href="${this.escapeHtml(article.url)}" target="_blank" rel="noopener">Original</a>
+          </span>
         </div>
       </div>
       <div class="card-details" style="display: ${isExpanded ? 'block' : 'none'};">
@@ -322,6 +313,7 @@ export class DashboardUI {
     if (!details) return;
 
     const isVisible = details.style.display !== 'none';
+    card.querySelector('.card-title')?.setAttribute('aria-expanded', String(!isVisible));
     if (isVisible) {
       details.style.display = 'none';
       this.expandedUrls.delete(article.url);
@@ -359,13 +351,15 @@ export class DashboardUI {
       const item = document.createElement('div');
       item.className = `detail-item detail-${result.type}`;
 
-      const typeLabel = this.getTypeLabel(result.type);
-      const typeClass = `type-${result.type}`;
-
+      // Highlights and page memos are about highlighted words; memos and bookmarks about a page
+      const isHighlight = result.type === 'note' || result.type === 'page_memo';
+      const context = this.escapeHtml(result.context);
       item.innerHTML = `
-        <span class="detail-type ${typeClass}">${typeLabel}</span>
-        <span class="detail-context">${this.escapeHtml(result.context)}</span>
-        ${result.text !== result.context ? `<div class="detail-text">${this.escapeHtml(result.text)}</div>` : ''}
+        <div class="detail-type">${this.getTypeLabel(result.type)}</div>
+        <div>
+          <div class="${isHighlight ? 'detail-highlight' : 'detail-context'}">${isHighlight ? `<mark>${context}</mark>` : context}</div>
+          ${result.text && result.text !== result.context ? `<div class="detail-text">${this.escapeHtml(result.text)}</div>` : ''}
+        </div>
       `;
       details.appendChild(item);
     }
@@ -376,11 +370,11 @@ export class DashboardUI {
       case 'memo':
         return 'Memo';
       case 'note':
-        return 'Note';
+        return 'Highlight';
       case 'bookmark':
         return 'Bookmark';
       case 'page_memo':
-        return 'Page Memo';
+        return 'Page memo';
       default:
         return type;
     }
@@ -405,341 +399,79 @@ export class DashboardUI {
   }
 
   private getStyles(): string {
+    const font = readingFont(this.articleIndex.some((article) => hasHangul(article.title)));
     return `
-      body {
-        background: #000;
-        color: #e0e0e0;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      :root {
+        color-scheme: light dark;
+        --ground: #fff; --text: #23261f; --text-soft: #62675e; --line: #dfe2dc; --field: #f1f3ef;
+        --accent: #43654c;
       }
-
-      .dashboard {
-        max-width: 800px;
-        margin: 0 auto;
-        padding: 40px 24px;
-        min-height: 100vh;
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --ground: #262a27; --text: #ededea; --text-soft: #a9ada6; --line: #3e433f; --field: #323733;
+          --accent: #9ae2a8;
+        }
       }
+      body { background: var(--ground); color: var(--text); font: 400 14px/1.5 ${UI_FONT}; }
+      #app { display: block; }
+      button, input, select { font: inherit; color: inherit; }
+      button { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+      ${MARK_STYLES}
 
+      .dashboard { max-width: 760px; margin: 0 auto; padding: 56px 24px 96px; }
       .dashboard-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 32px;
-        flex-wrap: wrap;
-        gap: 16px;
+        display: flex; justify-content: space-between; align-items: center; gap: 24px; margin-bottom: 28px;
       }
-
-      .header-left {
-        display: flex;
-        align-items: baseline;
-        gap: 12px;
-      }
-
-      .logo {
-        font-size: 1.5rem;
-        font-weight: 700;
-        color: #00ff9f;
-      }
-
-      .subtitle {
-        font-size: 0.85rem;
-        opacity: 0.5;
-      }
-
-      .search-container {
-        flex-shrink: 0;
-      }
-
+      .dashboard-header h1 { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 600; }
+      .dashboard-header img { border-radius: 4px; }
       .search-input {
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        border-radius: 8px;
-        padding: 10px 16px;
-        color: #e0e0e0;
-        font-size: 0.9rem;
-        width: 280px;
-        outline: none;
-        transition: border-color 0.2s ease;
+        flex: 0 1 340px; min-width: 0; padding: 9px 12px; background: var(--field);
+        border: 1px solid transparent; border-radius: 4px;
       }
-      .search-input:focus {
-        border-color: #00ff9f;
-      }
-      .search-input::placeholder {
-        color: rgba(255, 255, 255, 0.3);
-      }
+      .search-input:focus { outline: none; border-color: var(--text-soft); }
+      .search-input::placeholder { color: var(--text-soft); opacity: 1; }
 
       .filters-bar {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 24px;
-        flex-wrap: wrap;
-        gap: 12px;
+        display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+        gap: 10px 24px; padding-bottom: 14px; border-bottom: 1px solid var(--text);
       }
+      .filter-types, .filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+      .filter-btn, .export-btn, .date-filter { color: var(--text-soft); }
+      .filter-btn:hover, .export-btn:hover, .date-filter:hover { color: var(--text); }
+      .filter-btn.active { color: var(--text); font-weight: 600; }
+      .date-filter { background: var(--ground); border: 0; cursor: pointer; }
 
-      .filter-types {
-        display: flex;
-        gap: 6px;
-        flex-wrap: wrap;
-      }
-
-      .filter-btn {
-        padding: 6px 14px;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 20px;
-        color: rgba(255, 255, 255, 0.6);
-        font-size: 0.8rem;
-        cursor: pointer;
-        transition: all 0.2s ease;
-      }
-      .filter-btn:hover {
-        background: rgba(255, 255, 255, 0.1);
-        color: #e0e0e0;
-      }
-      .filter-btn.active {
-        background: rgba(0, 255, 159, 0.15);
-        border-color: rgba(0, 255, 159, 0.3);
-        color: #00ff9f;
-      }
-
-      .filter-actions {
-        display: flex;
-        gap: 8px;
-        align-items: center;
-      }
-
-      .date-filter {
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 8px;
-        padding: 6px 12px;
-        color: #e0e0e0;
-        font-size: 0.8rem;
-        cursor: pointer;
-        outline: none;
-      }
-      .date-filter option {
-        background: #1a1a1a;
-        color: #e0e0e0;
-      }
-
-      .export-btn {
-        padding: 6px 16px;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 8px;
-        color: rgba(255, 255, 255, 0.6);
-        font-size: 0.8rem;
-        cursor: pointer;
-        transition: all 0.2s ease;
-      }
-      .export-btn:hover {
-        background: rgba(0, 255, 159, 0.15);
-        border-color: rgba(0, 255, 159, 0.3);
-        color: #00ff9f;
-      }
-
-      .articles-container {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-
-      .article-card {
-        background: rgba(255, 255, 255, 0.03);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 12px;
-        overflow: hidden;
-        transition: border-color 0.2s ease;
-      }
-      .article-card:hover {
-        border-color: rgba(255, 255, 255, 0.15);
-      }
-
-      .card-header {
-        padding: 18px 20px;
-        cursor: pointer;
-        transition: background 0.2s ease;
-      }
-      .card-header:hover {
-        background: rgba(255, 255, 255, 0.02);
-      }
-
-      .card-meta {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 6px;
-      }
-
-      .card-site {
-        font-size: 0.75rem;
-        opacity: 0.5;
-        text-transform: lowercase;
-      }
-
-      .card-date {
-        font-size: 0.75rem;
-        opacity: 0.4;
-      }
-
+      .article-card { border-bottom: 1px solid var(--line); }
+      .card-header { padding: 20px 0 18px; cursor: pointer; }
       .card-title {
-        font-size: 1rem;
-        font-weight: 600;
-        line-height: 1.4;
-        margin-bottom: 10px;
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
+        display: block; font: 600 19px/1.45 ${font}; margin-bottom: 6px;
+        word-break: keep-all; overflow-wrap: anywhere;
       }
+      .card-header:hover .card-title { color: var(--accent); }
+      .card-meta { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--text-soft); }
+      .card-actions { display: flex; gap: 18px; margin-left: auto; }
+      .card-btn { color: var(--text); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
+      .card-btn:hover { text-decoration-color: currentColor; }
 
-      .card-footer {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-      }
+      .card-details { padding: 2px 0 22px; }
+      .card-details-loading, .card-details-empty { color: var(--text-soft); }
+      .detail-item { display: grid; grid-template-columns: 96px 1fr; padding: 10px 0; }
+      .detail-type, .detail-context { color: var(--text-soft); }
+      .detail-highlight { font: 400 16px/1.75 ${font}; }
+      .detail-highlight, .detail-text { word-break: keep-all; overflow-wrap: anywhere; }
+      .detail-text { font-size: 15px; line-height: 1.65; margin-top: 4px; }
 
-      .card-counts {
-        font-size: 0.8rem;
-        opacity: 0.5;
-      }
-
-      .card-actions {
-        display: flex;
-        gap: 6px;
-      }
-
-      .card-btn {
-        padding: 4px 12px;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 6px;
-        color: rgba(255, 255, 255, 0.6);
-        font-size: 0.75rem;
-        cursor: pointer;
-        text-decoration: none;
-        transition: all 0.2s ease;
-        display: inline-block;
-      }
-      .card-btn:hover {
-        background: rgba(255, 255, 255, 0.1);
-        color: #e0e0e0;
-      }
-      .open-btn:hover {
-        background: rgba(0, 255, 159, 0.15);
-        color: #00ff9f;
-        border-color: rgba(0, 255, 159, 0.3);
-      }
-
-      .card-details {
-        border-top: 1px solid rgba(255, 255, 255, 0.06);
-        padding: 12px 20px 16px;
-      }
-
-      .card-details-loading,
-      .card-details-empty {
-        font-size: 0.85rem;
-        opacity: 0.4;
-        padding: 8px 0;
-      }
-
-      .detail-item {
-        padding: 10px 12px;
-        background: rgba(255, 255, 255, 0.02);
-        border-radius: 8px;
-        margin-bottom: 6px;
-        font-size: 0.85rem;
-        line-height: 1.5;
-      }
-      .detail-item:last-child {
-        margin-bottom: 0;
-      }
-
-      .detail-type {
-        display: inline-block;
-        font-size: 0.7rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-        padding: 2px 8px;
-        border-radius: 4px;
-        margin-right: 8px;
-        vertical-align: middle;
-      }
-      .type-memo {
-        background: rgba(0, 255, 159, 0.15);
-        color: #00ff9f;
-      }
-      .type-note {
-        background: rgba(255, 213, 0, 0.15);
-        color: #ffd500;
-      }
-      .type-bookmark {
-        background: rgba(125, 211, 252, 0.15);
-        color: #7dd3fc;
-      }
-      .type-page_memo {
-        background: rgba(196, 181, 253, 0.15);
-        color: #c4b5fd;
-      }
-
-      .detail-context {
-        font-size: 0.85rem;
-        opacity: 0.6;
-        font-style: italic;
-      }
-
-      .detail-text {
-        margin-top: 6px;
-        opacity: 0.85;
-        padding-left: 4px;
-      }
-
-      .empty-state {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        text-align: center;
-        padding: 80px 20px;
-        gap: 12px;
-      }
-
-      .empty-icon {
-        font-size: 2.5rem;
-        margin-bottom: 8px;
-      }
-
-      .empty-state h3 {
-        font-size: 1.2rem;
-        font-weight: 600;
-        opacity: 0.7;
-      }
-
-      .empty-state p {
-        font-size: 0.9rem;
-        opacity: 0.4;
-        max-width: 400px;
-      }
+      .empty-state { display: block; padding: 48px 0; max-width: 46ch; }
+      .empty-state h3 { font: 600 19px/1.45 ${font}; margin-bottom: 6px; }
+      .empty-state p { font-size: 15px; line-height: 1.65; color: var(--text-soft); }
 
       @media (max-width: 600px) {
-        .dashboard {
-          padding: 24px 16px;
-        }
-        .dashboard-header {
-          flex-direction: column;
-          align-items: flex-start;
-        }
-        .search-input {
-          width: 100%;
-        }
-        .filters-bar {
-          flex-direction: column;
-          align-items: flex-start;
-        }
+        .dashboard { padding: 28px 20px 64px; }
+        .dashboard-header { flex-direction: column; align-items: stretch; gap: 16px; }
+        .search-input { flex: none; }
+        .card-actions { margin-left: 0; width: 100%; }
+        .detail-item { grid-template-columns: 1fr; }
       }
     `;
   }

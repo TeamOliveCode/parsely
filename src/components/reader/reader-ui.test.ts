@@ -471,6 +471,178 @@ describe('ReaderUI', () => {
     });
   });
 
+  describe('section view toggle', () => {
+    const shadow = () => (readerUI as unknown as { shadowRoot: ShadowRoot }).shadowRoot;
+    const button = () => shadow().getElementById('section-btn')!;
+    const press = (init: KeyboardEventInit) =>
+      document
+        .getElementById('reader-extension-root')!
+        .dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...init }));
+
+    it('stays hidden and inert where the page unit cannot change (PDF, selected text)', () => {
+      readerUI.mount();
+      expect(button().style.display).toBe('none');
+      press({ key: 'v', code: 'KeyV' });
+      expect(button().classList.contains('active')).toBe(false);
+    });
+
+    it('switches with the toolbar button and keeps the settings in step', () => {
+      readerUI.mount();
+      const onChange = vi.fn();
+      readerUI.onPageUnitChange(onChange);
+      expect(button().style.display).toBe('');
+
+      button().click();
+      expect(onChange).toHaveBeenLastCalledWith('section');
+      expect(button().getAttribute('aria-checked')).toBe('true');
+      expect(
+        shadow().querySelector('.unit-btn[data-unit="section"]')!.classList.contains('active')
+      ).toBe(true);
+
+      button().click();
+      expect(onChange).toHaveBeenLastCalledWith('paragraph');
+      expect(button().getAttribute('aria-checked')).toBe('false');
+    });
+
+    it('switches with V, also while a Hangul input source is active', () => {
+      readerUI.mount();
+      const onChange = vi.fn();
+      readerUI.onPageUnitChange(onChange);
+      press({ key: 'v', code: 'KeyV' });
+      press({ key: 'ㅍ', code: 'KeyV' });
+      expect(onChange.mock.calls).toEqual([['section'], ['paragraph']]);
+    });
+
+    it('ignores shortcuts, key repeat and other letters on the V key', () => {
+      readerUI.mount();
+      const onChange = vi.fn();
+      readerUI.onPageUnitChange(onChange);
+      press({ key: 'v', code: 'KeyV', metaKey: true });
+      press({ key: 'v', code: 'KeyV', ctrlKey: true });
+      press({ key: 'v', code: 'KeyV', repeat: true });
+      press({ key: 'k', code: 'KeyV' }); // Dvorak
+      expect(onChange).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('shortcuts and panels', () => {
+    const shadow = () => (readerUI as unknown as { shadowRoot: ShadowRoot }).shadowRoot;
+    const isOpen = (id: string) => shadow().getElementById(id)!.classList.contains('visible');
+    const press = (init: KeyboardEventInit) =>
+      document
+        .getElementById('reader-extension-root')!
+        .dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...init }));
+
+    it('opens what the toolbar tooltips promise with M, B and L', () => {
+      readerUI.mount();
+      const onBookmark = vi.fn();
+      readerUI.onBookmarkToggle(onBookmark);
+      press({ key: 'b', code: 'KeyB' });
+      expect(onBookmark).toHaveBeenCalledTimes(1);
+      press({ key: 'l', code: 'KeyL' });
+      expect(isOpen('side-panel')).toBe(true);
+      press({ key: 'l', code: 'KeyL' });
+      expect(isOpen('side-panel')).toBe(false);
+      press({ key: 'm', code: 'KeyM' });
+      expect(isOpen('memo-modal')).toBe(true);
+    });
+
+    it('closes an open panel on Escape before leaving the reader', () => {
+      readerUI.mount();
+      const onExit = vi.fn();
+      readerUI.onExitRequested(onExit);
+      readerUI.openPanel();
+      press({ key: 'Escape' });
+      expect(isOpen('side-panel')).toBe(false);
+      expect(onExit).not.toHaveBeenCalled();
+      press({ key: 'Escape' });
+      expect(onExit).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not turn pages behind an open dialog', () => {
+      readerUI.mount();
+      const controller = { handleKey: vi.fn(() => true) };
+      readerUI.setKeyboardController(controller);
+      shadow().getElementById('memo-modal')!.classList.add('visible');
+      press({ key: 'ArrowRight' });
+      expect(controller.handleKey).not.toHaveBeenCalled();
+    });
+
+    it('goes to the page clicked on the map', () => {
+      readerUI.mount();
+      const goTo = vi.fn();
+      readerUI.onGoToParagraph(goTo);
+      readerUI.setParagraphs('Title', ['One', 'Two', 'Three']);
+      (shadow().querySelectorAll('.minimap-item')[2] as HTMLElement).click();
+      expect(goTo).toHaveBeenCalledWith(2);
+    });
+  });
+
+  describe('highlights', () => {
+    const shadow = () => (readerUI as unknown as { shadowRoot: ShadowRoot }).shadowRoot;
+    const note = (selectedText: string, text = '', paragraphIndex = 0) => ({
+      paragraphIndex,
+      selectedText,
+      note: text,
+      createdAt: 1,
+    });
+    const marksIn = (id: string) =>
+      Array.from(shadow().getElementById(id)!.querySelectorAll('mark'), (m) => m.textContent);
+
+    it('marks the words on the page and in the pages around it', async () => {
+      readerUI.mount();
+      readerUI.setParagraphs('Title', ['One small step', 'Two small steps']);
+      readerUI.setCurrentParagraphState(0, 'One small step', '', false);
+      readerUI.updateNotesList([note('small'), note('steps', 'why?', 1)]);
+      await readerUI.updateParagraph('One small step', null, 'Two small steps');
+      expect(marksIn('focus-card')).toEqual(['small']);
+      expect(marksIn('next-paragraph')).toEqual(['steps']);
+      readerUI.updateNotesList([]);
+      expect(marksIn('focus-card')).toEqual([]);
+    });
+
+    it('lists highlights at their page in the current split, in reading order', () => {
+      readerUI.mount();
+      readerUI.updateNotesList([note('gamma words'), note('alpha words', '<b>note</b>')]);
+      readerUI.setParagraphs('Title', ['alpha words', 'beta', 'gamma words']);
+      readerUI.updateNotesList([note('gamma words'), note('alpha words', '<b>note</b>')]);
+      const items = shadow().querySelectorAll('#panel-notes .note-item');
+      expect(Array.from(items, (i) => i.querySelector('mark')!.textContent)).toEqual([
+        'alpha words',
+        'gamma words',
+      ]);
+      expect(items[1].textContent).toContain('Page 3');
+      expect(items[0].querySelector('.note-text')!.textContent).toBe('<b>note</b>');
+    });
+
+    it('removes exactly the highlight whose button is pressed', () => {
+      readerUI.mount();
+      const onDelete = vi.fn();
+      readerUI.onHighlightDelete(onDelete);
+      readerUI.setParagraphs('Title', ['alpha words', 'gamma words']);
+      const first = note('gamma words', '', 1);
+      readerUI.updateNotesList([first, note('alpha words')]);
+      const items = shadow().querySelectorAll('#panel-notes .note-item');
+      (items[1].querySelector('.note-delete') as HTMLElement).click();
+      expect(onDelete).toHaveBeenCalledWith(first);
+    });
+
+    it('opens the menu of a highlight that is clicked instead of turning the page', async () => {
+      readerUI.mount();
+      const controller = { handleKey: vi.fn(() => true) };
+      readerUI.setKeyboardController(controller);
+      readerUI.setParagraphs('Title', ['One small step']);
+      readerUI.setCurrentParagraphState(0, 'One small step', '', false);
+      readerUI.updateNotesList([note('small', 'my note')]);
+      await readerUI.updateParagraph('One small step');
+      (shadow().querySelector('#focus-card mark') as HTMLElement).click();
+      const menu = shadow().getElementById('selection-menu')!;
+      expect(menu.classList.contains('visible')).toBe(true);
+      expect(menu.textContent).toBe('my noteEdit noteCopyRemove');
+      expect(controller.handleKey).not.toHaveBeenCalled();
+    });
+  });
+
   describe('keyboard isolation', () => {
     const shadow = () => (readerUI as unknown as { shadowRoot: ShadowRoot }).shadowRoot;
 

@@ -232,4 +232,28 @@ describe('ArticleExtractor', () => {
       expect(result?.textContent).toContain('Deeply nested');
     });
   });
+
+  it('leaves no internal markers in the text fields', () => {
+    const paragraph =
+      '<p>A paragraph with enough words, and a few commas, to count as the content of an article in this test.</p>';
+    const doc = createDocument(
+      `<html><head><title>T</title></head><body><article><h1>Heading</h1>${paragraph.repeat(6)}</article></body></html>`
+    );
+    const result = ArticleExtractor.extract(doc);
+    expect(result?.content).toContain('<h1>Heading</h1>');
+    expect(JSON.stringify(result)).not.toMatch(/[\uE000-\uE0FF]/);
+  });
+
+  it('keeps an introduction that sits in a block named header', () => {
+    const p = (text: string) =>
+      `<p>${text}, with enough words, and a few commas, to count as real content of the article in this test.</p>`;
+    const doc = createDocument(
+      `<html><body><main><div class="layout__header"><h1>Title</h1><section>${p('The introduction')}</section></div>
+      <div class="site-header"><p>Sign in</p></div>
+      <div class="layout__body">${p('The body').repeat(8)}</div></main></body></html>`
+    );
+    const text = ArticleExtractor.extract(doc)?.textContent;
+    expect(text).toContain('The introduction');
+    expect(text).not.toContain('Sign in');
+  });
 });

@@ -15,7 +15,8 @@ export class SourceHighlighter {
   }> = [];
   private currentIndex: number = -1;
 
-  constructor() {
+  /** `doc` is the document that shows the article: the page, or a frame in it. */
+  constructor(private readonly doc: Document = document) {
     this.createHighlightOverlay();
   }
 
@@ -28,18 +29,16 @@ export class SourceHighlighter {
   }
 
   private createHighlightOverlay(): void {
-    this.highlightOverlay = document.createElement('div');
+    this.highlightOverlay = this.doc.createElement('div');
     this.highlightOverlay.id = 'reader-source-highlight';
     Object.assign(this.highlightOverlay.style, {
       position: 'absolute',
       pointerEvents: 'none',
       zIndex: '2147483646',
-      background: 'rgba(0, 255, 159, 0.15)',
-      border: '2px solid rgba(0, 255, 159, 0.6)',
-      borderRadius: '6px',
+      background: 'rgba(154, 226, 168, 0.5)',
+      borderRadius: '2px',
       transition: 'all 0.25s ease-out',
       opacity: '0',
-      boxShadow: '0 0 30px rgba(0, 255, 159, 0.3), inset 0 0 20px rgba(0, 255, 159, 0.1)',
     });
   }
 
@@ -218,7 +217,7 @@ export class SourceHighlighter {
       'TH',
       'DIV',
     ]);
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
+    const walker = this.doc.createTreeWalker(this.doc.body, NodeFilter.SHOW_ELEMENT, {
       acceptNode: (node) => {
         const el = node as HTMLElement;
         if (!validTags.has(el.tagName)) return NodeFilter.FILTER_SKIP;
@@ -275,8 +274,7 @@ export class SourceHighlighter {
       rect = element.getBoundingClientRect();
     }
 
-    const scrollX = window.scrollX;
-    const scrollY = window.scrollY;
+    const { scrollX, scrollY } = this.doc.defaultView ?? window;
     const padding = 8;
 
     Object.assign(this.highlightOverlay.style, {
@@ -293,17 +291,27 @@ export class SourceHighlighter {
   }
 
   /**
-   * Scroll the viewport so the given rect is centered vertically.
+   * Scroll the viewport so the given rect is centered vertically. A frame as tall as its
+   * content can't scroll itself, so the pages around it are scrolled too.
    */
   private scrollToRect(rect: DOMRect): void {
-    const viewportHeight = window.innerHeight;
-    const rectCenterY = rect.top + rect.height / 2;
-    const targetScrollY = window.scrollY + rectCenterY - viewportHeight / 2;
+    let view: Window = this.doc.defaultView ?? window;
+    let centerY = rect.top + rect.height / 2;
 
-    window.scrollTo({
-      top: Math.max(0, targetScrollY),
-      behavior: 'smooth',
-    });
+    for (;;) {
+      const top = Math.max(0, view.scrollY + centerY - view.innerHeight / 2);
+      view.scrollTo({ top, behavior: 'smooth' });
+
+      // Null for the page itself
+      const frame = view.frameElement;
+      const parent = frame?.ownerDocument.defaultView;
+      if (!frame || !parent) return;
+      // Where the text will be in the parent once this scroll has finished
+      const maxTop = view.document.documentElement.scrollHeight - view.innerHeight;
+      const scrolledBy = Math.min(top, Math.max(0, maxTop)) - view.scrollY;
+      centerY = frame.getBoundingClientRect().top + centerY - scrolledBy;
+      view = parent;
+    }
   }
 
   /**
@@ -321,14 +329,14 @@ export class SourceHighlighter {
       const normalizedEnd = Math.min(endOffset, text.length);
 
       // Find the text node(s) containing our range
-      const range = document.createRange();
+      const range = this.doc.createRange();
       let currentOffset = 0;
       let startNode: Node | null = null;
       let endNode: Node | null = null;
       let startNodeOffset = 0;
       let endNodeOffset = 0;
 
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const walker = this.doc.createTreeWalker(element, NodeFilter.SHOW_TEXT);
       let node: Node | null;
 
       while ((node = walker.nextNode())) {
@@ -372,15 +380,13 @@ export class SourceHighlighter {
   }
 
   public mount(): void {
-    if (this.highlightOverlay && !document.body.contains(this.highlightOverlay)) {
-      document.body.appendChild(this.highlightOverlay);
+    if (this.highlightOverlay && !this.doc.body.contains(this.highlightOverlay)) {
+      this.doc.body.appendChild(this.highlightOverlay);
     }
   }
 
   public unmount(): void {
-    if (this.highlightOverlay && document.body.contains(this.highlightOverlay)) {
-      document.body.removeChild(this.highlightOverlay);
-    }
+    this.highlightOverlay?.remove();
     this.paragraphMappings = [];
     this.currentIndex = -1;
   }

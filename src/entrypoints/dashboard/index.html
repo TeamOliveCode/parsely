@@ -12,10 +12,14 @@
     }
 
     body {
-      background: #000;
-      color: #e0e0e0;
+      background: #fff;
+      color: #23261f;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       min-height: 100vh;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      body { background: #262a27; color: #ededea; }
     }
 
     #app {
@@ -36,8 +40,8 @@
     .loading-spinner {
       width: 48px;
       height: 48px;
-      border: 3px solid rgba(255, 255, 255, 0.1);
-      border-top-color: #00ff9f;
+      border: 3px solid rgba(128, 128, 128, 0.25);
+      border-top-color: #43654c;
       border-radius: 50%;
       animation: spin 1s linear infinite;
     }

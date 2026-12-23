@@ -73,3 +73,14 @@ describe('htmlToPlainText', () => {
     expect(htmlToPlainText('  plain   text ')).toBe('plain text');
   });
 });
+
+describe('sanitizeReaderHtml structures', () => {
+  it('keeps definition lists and stand-ins for embeds', () => {
+    for (const html of [
+      '<dl><dt>Term</dt><dd>Meaning</dd></dl>',
+      '<figure class="parsely-embed"><figcaption>Video</figcaption></figure>',
+    ]) {
+      expect(sanitizeReaderHtml(html)).toBe(html);
+    }
+  });
+});
